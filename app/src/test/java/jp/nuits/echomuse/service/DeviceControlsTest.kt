@@ -62,6 +62,8 @@ class DeviceControlsTest {
                 "display.card",
                 "audio.set_volume",
                 "display.set_brightness",
+                "display.get_night_dim",
+                "display.set_night_dim",
                 "media.play",
                 "media.pause",
                 "media.next",

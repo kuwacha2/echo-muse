@@ -11,6 +11,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -137,7 +141,13 @@ data class EchoMuseUiState(
     val transcriptText: String = "",
     val hangupSeconds: Int = 0,
     val pinnedNotice: String = "",
-    val nightDimEnabled: Boolean = false,
+    val nightDimMode: NightDimMode = NightDimMode.AUTO,
+    /** Effective dimming right now (mode + ambient light). */
+    val nightDimActive: Boolean = false,
+    val nightThresholdLux: Float = NightDimSettings.DEFAULT_THRESHOLD_LUX,
+    val nightBrightnessPercent: Int = NightDimSettings.DEFAULT_NIGHT_BRIGHTNESS_PERCENT,
+    val lightSensorAvailable: Boolean = false,
+    val ambientLux: Float? = null,
     val videoCallEnabled: Boolean = false,
     val avatarAssets: AvatarAssets = AvatarAssets(),
     val liveVideoActive: Boolean = false,
@@ -378,6 +388,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
 - Supports `display.card` to pin or clear a short reminder or status note on the ambient clock screen.
 - Supports `sound.play` to play an MP3 file stored on this VM (up to 512 KiB and 30 seconds).
 - Use `audio.set_volume` for media volume and `display.set_brightness` for system brightness. Both take an integer percent (0-100).
+- Night auto-dim follows the room light sensor. Read `display.get_night_dim` before relative requests (e.g. "a bit brighter at night"), then `display.set_night_dim` with mode (auto/night/day), night_brightness_percent (0-50, lower is darker), threshold_lux, or calibrate_threshold=true to treat the current room light as dark.
 - Use `media.play`, `media.pause`, `media.next`, `media.previous`, and `media.now_playing` for the active Android media player. Use pause for stop requests. These commands cannot launch a player.
 - On permission_required, explain the requested access and ask the user to allow it and return to Echo Muse. On permission_pending, wait for the user. Do not repeat the command or claim success. The device retries once on return and displays the result locally."""
 
@@ -392,6 +403,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             }
         }
         refreshStateFromDisk()
+        ensureNightDim()
         ensureBackgroundLoops()
     }
 
@@ -568,8 +580,173 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         capture.restartAudioLoop()
     }
 
-    fun toggleNightDim() {
-        _state.update { it.copy(nightDimEnabled = !it.nightDimEnabled) }
+    // --- Night auto-dim -------------------------------------------------
+    // The light sensor only reports on change, so a periodic tick re-checks
+    // the last reading against the dim/restore delays.
+
+    private var nightDimStore: NightDimStore? = null
+    private var nightDimSettings = NightDimSettings()
+    private val autoDim = AutoDimController(NightDimSettings.DEFAULT_THRESHOLD_LUX)
+    @Volatile
+    private var lastAmbientLux: Float? = null
+    private var lightSensor: Sensor? = null
+    private var nightDimTickJob: Job? = null
+
+    private val lightListener = object : SensorEventListener {
+        override fun onSensorChanged(event: SensorEvent) {
+            val lux = event.values.firstOrNull() ?: return
+            lastAmbientLux = lux
+            val now = SystemClock.elapsedRealtime()
+            synchronized(autoDim) { autoDim.onLux(lux, now) }
+            _state.update { st ->
+                val shown = st.ambientLux
+                if (shown != null && kotlin.math.abs(shown - lux) < 1f) st
+                else st.copy(ambientLux = lux)
+            }
+            refreshNightDimActive(now)
+        }
+
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+    }
+
+    private fun ensureNightDim() {
+        val ctx = appContext ?: return
+        synchronized(this) {
+            if (nightDimStore != null) return
+            val store = NightDimStore(ctx)
+            nightDimStore = store
+            nightDimSettings = store.load()
+        }
+        synchronized(autoDim) {
+            autoDim.updateThreshold(nightDimSettings.thresholdLux)
+            autoDim.reset(dimmed = nightDimSettings.mode == NightDimMode.NIGHT)
+        }
+        val sensorManager = ctx.getSystemService(SensorManager::class.java)
+        lightSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_LIGHT)
+        val sensor = lightSensor
+        if (sensorManager != null && sensor != null) {
+            sensorManager.registerListener(lightListener, sensor, SensorManager.SENSOR_DELAY_NORMAL)
+        }
+        _state.update {
+            it.copy(
+                nightDimMode = nightDimSettings.mode,
+                nightThresholdLux = nightDimSettings.thresholdLux,
+                nightBrightnessPercent = nightDimSettings.nightBrightnessPercent,
+                lightSensorAvailable = sensor != null,
+                nightDimActive = nightDimSettings.mode == NightDimMode.NIGHT,
+            )
+        }
+        if (nightDimTickJob?.isActive != true) {
+            nightDimTickJob = scope.launch {
+                while (isActive) {
+                    delay(500L)
+                    refreshNightDimActive(SystemClock.elapsedRealtime())
+                }
+            }
+        }
+    }
+
+    private fun refreshNightDimActive(nowMs: Long) {
+        val active = when (nightDimSettings.mode) {
+            NightDimMode.NIGHT -> true
+            NightDimMode.DAY -> false
+            // Without a light sensor AUTO never dims; NIGHT/DAY still work.
+            NightDimMode.AUTO ->
+                if (lightSensor == null) false
+                else synchronized(autoDim) { autoDim.onTick(nowMs) }
+        }
+        _state.update { if (it.nightDimActive == active) it else it.copy(nightDimActive = active) }
+    }
+
+    private fun applyNightDimSettings(next: NightDimSettings) {
+        nightDimSettings = next.sanitized()
+        nightDimStore?.save(nightDimSettings)
+        synchronized(autoDim) {
+            autoDim.updateThreshold(nightDimSettings.thresholdLux)
+            if (nightDimSettings.mode != NightDimMode.AUTO) {
+                autoDim.reset(dimmed = nightDimSettings.mode == NightDimMode.NIGHT)
+            }
+        }
+        _state.update {
+            it.copy(
+                nightDimMode = nightDimSettings.mode,
+                nightThresholdLux = nightDimSettings.thresholdLux,
+                nightBrightnessPercent = nightDimSettings.nightBrightnessPercent,
+            )
+        }
+        refreshNightDimActive(SystemClock.elapsedRealtime())
+    }
+
+    /** Standby brightness button: AUTO -> NIGHT -> DAY -> AUTO. */
+    fun cycleNightDimMode() {
+        applyNightDimSettings(nightDimSettings.copy(mode = nightDimSettings.mode.next()))
+    }
+
+    internal fun nightDimStatusJson(): JSONObject {
+        val st = _state.value
+        return JSONObject()
+            .put("mode", nightDimSettings.mode.name.lowercase())
+            .put("dimmed", st.nightDimActive)
+            .put("sensor_available", lightSensor != null)
+            .put("ambient_lux", lastAmbientLux?.toDouble() ?: JSONObject.NULL)
+            .put("threshold_lux", nightDimSettings.thresholdLux.toDouble())
+            .put("night_brightness_percent", nightDimSettings.nightBrightnessPercent)
+    }
+
+    internal fun applyNightDimCommand(params: JSONObject): JSONObject {
+        var next = nightDimSettings
+        var changed = false
+        if (params.has("mode")) {
+            val raw = params.optString("mode")
+            val mode = NightDimMode.values().firstOrNull { it.name.equals(raw, ignoreCase = true) }
+                ?: throw CommandFailure("invalid_params", "mode must be auto, night, or day")
+            next = next.copy(mode = mode)
+            changed = true
+        }
+        if (params.has("night_brightness_percent")) {
+            val value = (params.opt("night_brightness_percent") as? Number)?.toDouble()
+            if (value == null || value % 1.0 != 0.0 ||
+                value.toInt() !in 0..NightDimSettings.MAX_NIGHT_BRIGHTNESS_PERCENT
+            ) {
+                throw CommandFailure(
+                    "invalid_params",
+                    "night_brightness_percent must be an integer from 0 to ${NightDimSettings.MAX_NIGHT_BRIGHTNESS_PERCENT}",
+                )
+            }
+            next = next.copy(nightBrightnessPercent = value.toInt())
+            changed = true
+        }
+        if (params.has("threshold_lux")) {
+            val value = (params.opt("threshold_lux") as? Number)?.toDouble()
+            if (value == null || !value.isFinite() ||
+                value < NightDimSettings.MIN_THRESHOLD_LUX ||
+                value > NightDimSettings.MAX_THRESHOLD_LUX
+            ) {
+                throw CommandFailure(
+                    "invalid_params",
+                    "threshold_lux must be from ${NightDimSettings.MIN_THRESHOLD_LUX} to ${NightDimSettings.MAX_THRESHOLD_LUX}",
+                )
+            }
+            next = next.copy(thresholdLux = value.toFloat())
+            changed = true
+        }
+        if (params.optBoolean("calibrate_threshold", false)) {
+            val lux = lastAmbientLux
+                ?: throw CommandFailure("unavailable", "ambient light is not available yet")
+            next = next.copy(
+                mode = NightDimMode.AUTO,
+                thresholdLux = NightDimSettings.calibratedThresholdLux(lux),
+            )
+            changed = true
+        }
+        if (!changed) {
+            throw CommandFailure(
+                "invalid_params",
+                "pass mode, night_brightness_percent, threshold_lux, or calibrate_threshold",
+            )
+        }
+        applyNightDimSettings(next)
+        return nightDimStatusJson()
     }
 
     fun startBlePairing(timeoutSec: Int = 600, force: Boolean = false) {
@@ -1950,9 +2127,23 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             ) { params -> invokeGuarded("audio.set_volume", params) },
             Command(
                 name = "display.set_brightness",
-                description = "Set manual system brightness. Zero means minimum, not screen off. Night dim still overrides brightness outside calls.",
+                description = "Set manual system brightness. Zero means minimum, not screen off. Night dim still overrides brightness while dimmed.",
                 required = percentParam,
             ) { params -> invokeGuarded("display.set_brightness", params) },
+            Command(
+                name = "display.get_night_dim",
+                description = "Read night auto-dim state: mode (auto/night/day), whether the screen is dimmed now, ambient light in lux, the dark threshold, and night brightness percent. Read this before relative adjustments.",
+            ) { params -> invokeGuarded("display.get_night_dim", params) },
+            Command(
+                name = "display.set_night_dim",
+                description = "Adjust night auto-dim. Pass any of: mode (auto follows the room light sensor, night always dim, day always bright), night_brightness_percent 0-50 (lower is darker; read current value first for 'a bit brighter/darker'), threshold_lux (room at or below this counts as dark), calibrate_threshold=true to treat the current room light as dark and switch to auto.",
+                optional = mapOf(
+                    "mode" to Parameter(JsonType.STRING, "auto, night, or day."),
+                    "night_brightness_percent" to Parameter(JsonType.INTEGER, "Night brightness percent from 0 to 50. Lower is darker."),
+                    "threshold_lux" to Parameter(JsonType.NUMBER, "Dark threshold in lux, from 1 to 1000."),
+                    "calibrate_threshold" to Parameter(JsonType.BOOLEAN, "Treat the current room light as dark."),
+                ),
+            ) { params -> invokeGuarded("display.set_night_dim", params) },
         ) + chatCommands(session, ownerKey) + MediaControls.descriptions.map { (name, description) ->
             Command(name = name, description = description) { params -> invokeGuarded(name, params) }
         }
@@ -1977,7 +2168,11 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         }
     }
 
-    private val deviceCommands = DeviceCommandHandler(_state, { store }, { appContext }, ::closeSoundPlayer)
+    private val deviceCommands = DeviceCommandHandler(
+        _state, { store }, { appContext }, ::closeSoundPlayer,
+        nightDimStatus = ::nightDimStatusJson,
+        applyNightDim = ::applyNightDimCommand,
+    )
 
     internal fun executeDeviceCommand(
         name: String,

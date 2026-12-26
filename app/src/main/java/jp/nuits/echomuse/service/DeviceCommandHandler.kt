@@ -17,6 +17,10 @@ internal class DeviceCommandHandler(
     private val store: () -> GadgetStateStore?,
     private val appContext: () -> Context?,
     private val closeSoundPlayer: () -> Unit,
+    private val nightDimStatus: () -> JSONObject = { JSONObject() },
+    private val applyNightDim: (JSONObject) -> JSONObject = {
+        throw CommandFailure("unsupported", "night dim unavailable")
+    },
 ) {
     private fun GadgetStateStore.matchesPairing(owner: String) = loadPairing()?.pairingId == owner
 
@@ -66,9 +70,16 @@ internal class DeviceCommandHandler(
                         !Settings.System.putInt(resolver, Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
                     ) throw CommandFailure("failed", "could not set manual brightness")
                     payload.put("percent", value.toInt()).put("level", level)
-                        .put("night_dim_enabled", _state.value.nightDimEnabled)
+                        .put("night_dim_enabled", _state.value.nightDimActive)
+                        .put("night_dim_mode", _state.value.nightDimMode.name.lowercase())
                 }
                 payload
+            }
+            "display.get_night_dim", "display.set_night_dim" -> {
+                if (ownerKey == null || store()?.matchesPairing(ownerKey) != true) {
+                    throw CommandFailure("unpaired", "unpaired")
+                }
+                if (name == "display.get_night_dim") nightDimStatus() else applyNightDim(params)
             }
             "echomuse.health" -> {
                 val rt = Runtime.getRuntime()
