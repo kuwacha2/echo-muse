@@ -275,9 +275,9 @@ class MainActivity : Activity() {
     private lateinit var effieLineView: TextView
     private lateinit var miseryLineView: TextView
     private lateinit var dashboardUpdatedView: TextView
-    private lateinit var powerBodyView: TextView
-    private lateinit var scheduleBodyView: TextView
-    private lateinit var epgBodyView: TextView
+    private lateinit var powerBodyViews: List<TextView>
+    private lateinit var scheduleBodyViews: List<TextView>
+    private lateinit var epgBodyViews: List<TextView>
     private lateinit var standbyNightBtn: TextView
     private lateinit var standbyPrimaryCard: FrameLayout
     private lateinit var standbyAvatarImage: ImageView
@@ -739,7 +739,7 @@ class MainActivity : Activity() {
         // Right half (480px): three stacked translucent panels.
         val rightHalf = FrameLayout(context).apply { clipChildren = false }
         panel.place(rightHalf, 480, 0, 480, 480)
-        fun dashboardPanel(titleRes: Int, y: Int, h: Int, bodyMaxLines: Int): TextView {
+        fun dashboardPanel(titleRes: Int, y: Int, h: Int, bodyMaxLines: Int): List<TextView> {
             val box = FrameLayout(context).apply {
                 background = roundedBg(0x2E0A1536, 18f, 0x2BFFFFFF, 1)
             }
@@ -751,18 +751,22 @@ class MainActivity : Activity() {
                 ellipsize = TextUtils.TruncateAt.END
             }
             box.place(title, 18, 8, 396, 30)
-            val body = label("", 23).apply {
-                gravity = Gravity.START or Gravity.TOP
-                setLineSpacing(4f, 1f)
-                this.maxLines = bodyMaxLines
-                ellipsize = TextUtils.TruncateAt.END
+            // One single-line view per row so a long entry ellipsizes
+            // instead of wrapping and pushing the next row out.
+            val lineH = (h - 50) / bodyMaxLines
+            return (0 until bodyMaxLines).map { i ->
+                val line = label("", 23).apply {
+                    gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                }
+                box.place(line, 18, 42 + i * lineH, 396, lineH)
+                line
             }
-            box.place(body, 18, 42, 396, h - 50)
-            return body
         }
-        powerBodyView = dashboardPanel(R.string.dashboard_power_title, 16, 132, 3)
-        scheduleBodyView = dashboardPanel(R.string.dashboard_schedule_title, 160, 156, 3)
-        epgBodyView = dashboardPanel(R.string.dashboard_epg_title, 328, 136, 2)
+        powerBodyViews = dashboardPanel(R.string.dashboard_power_title, 16, 132, 3)
+        scheduleBodyViews = dashboardPanel(R.string.dashboard_schedule_title, 160, 156, 3)
+        epgBodyViews = dashboardPanel(R.string.dashboard_epg_title, 328, 136, 2)
 
         walk = StandbyMotion(panel, lake, shade, leftHalf, rightHalf)
     }
@@ -1254,9 +1258,13 @@ class MainActivity : Activity() {
         miseryLineView.text = dash.miseryText.ifEmpty { "misery $noData" }
         miseryLineView.setTextColor(if (dash.miseryAlert) 0xFFFF6B6B.toInt() else Color.WHITE)
         dashboardUpdatedView.text = dash.updatedAt
-        powerBodyView.text = dash.powerText.ifEmpty { noData }
-        scheduleBodyView.text = dash.scheduleText.ifEmpty { noData }
-        epgBodyView.text = dash.epgText.ifEmpty { noData }
+        fun fillPanel(views: List<TextView>, text: String) {
+            val lines = text.ifEmpty { noData }.split("\n")
+            views.forEachIndexed { i, v -> v.text = lines.getOrElse(i) { "" } }
+        }
+        fillPanel(powerBodyViews, dash.powerText)
+        fillPanel(scheduleBodyViews, dash.scheduleText)
+        fillPanel(epgBodyViews, dash.epgText)
         val hasAvatar = st.errorSeverity == ErrorSeverity.NONE && st.avatarAssets.hasAnyMedia
         standbyPrimaryTitle.visibility = if (hasAvatar) View.GONE else View.VISIBLE
         if (hasAvatar) {
