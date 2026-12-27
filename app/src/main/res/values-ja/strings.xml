@@ -87,6 +87,10 @@
     <string name="standby_action_unmute_top">本体上部のボタンでマイクをON</string>
     <string name="standby_action_tap_to_talk">タップして話す</string>
     <string name="standby_mic_off">マイクOFF</string>
+    <string name="dashboard_power_title">effie電源 直近1時間</string>
+    <string name="dashboard_schedule_title">今後の予定</string>
+    <string name="dashboard_epg_title">EPGStation 予約</string>
+    <string name="dashboard_no_data">—</string>
     <string name="standby_long_press_wifi">\n長押しでWi-Fi設定</string>
 
     <string name="call_jump_latest">↓ 最新へ</string>

@@ -5,16 +5,19 @@ import android.os.SystemClock
 import android.view.View
 import kotlin.random.Random
 
+/**
+ * Burn-in prevention for the standby dashboard: the left and right halves
+ * swap places every 5-10 minutes (random) with a walk animation, and the
+ * whole panel drifts by a few pixels every 30 seconds.
+ */
 internal class StandbyMotion(
     private val panel: View,
     private val lake: View,
     private val shade: View,
-    private val portrait: View,
-    private val clock: View,
-    private val talk: View,
-    private val icons: List<View>,
+    private val leftHalf: View,
+    private val rightHalf: View,
 ) {
-    private var left = false
+    private var swapped = false
     private var held = false
     private var nextWalk = 0L
     private var nextShift = 0L
@@ -57,25 +60,19 @@ internal class StandbyMotion(
     }
 
     private fun start(night: Boolean) {
-        left = !left
-        val order = if (left) icons else icons.reversed()
+        swapped = !swapped
         animator.duration = if (night) 4200 else 3200
         animator.removeAllUpdateListeners()
         animator.addUpdateListener {
             val t = it.animatedFraction
-            val x = if (left) t else 1f - t
+            val x = if (swapped) t else 1f - t
             val lift = (minOf(t, 1 - t) * 3.8f).coerceAtMost(1f)
             val hop = if (night) 0f else kotlin.math.sin(t * Math.PI * 6).toFloat() * lift
             lake.translationX = 55 - 110 * x
             shade.alpha = x
-            portrait.move(-480 * x, 48 * lift + 12 * hop, 1 - .49f * lift, 3 * hop)
-            clock.move(442 * x, -104 * lift, 1 - .48f * lift, -3 * hop)
-            talk.move(442 * x, 35 * lift, 1 - .4f * lift, 0f)
-            order.forEachIndexed { i, icon ->
-                val u = ((t - .045f * i) / .91f).coerceIn(0f, 1f)
-                icon.move(442 * (if (left) u else 1 - u), -14 * lift + 5 * hop,
-                    1 - .2f * lift, 6 * hop)
-            }
+            // Halves cross: left content moves +480, right content moves -480.
+            leftHalf.move(HALF_WIDTH * x, 26 * lift + 8 * hop, 1 - .08f * lift, 1.2f * hop)
+            rightHalf.move(-HALF_WIDTH * x, 26 * lift - 8 * hop, 1 - .08f * lift, -1.2f * hop)
         }
         animator.start()
     }
@@ -86,5 +83,10 @@ internal class StandbyMotion(
         scaleX = scale
         scaleY = scale
         rotation = angle
+    }
+
+    private companion object {
+        /** Half of the fixed 960px-wide Echo Show panel. */
+        const val HALF_WIDTH = 480f
     }
 }

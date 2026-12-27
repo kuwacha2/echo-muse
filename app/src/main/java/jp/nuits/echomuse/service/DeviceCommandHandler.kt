@@ -21,6 +21,10 @@ internal class DeviceCommandHandler(
     private val applyNightDim: (JSONObject) -> JSONObject = {
         throw CommandFailure("unsupported", "night dim unavailable")
     },
+    private val dashboardStatus: () -> JSONObject = { JSONObject() },
+    private val applyDashboard: (JSONObject) -> JSONObject = {
+        throw CommandFailure("unsupported", "dashboard unavailable")
+    },
 ) {
     private fun GadgetStateStore.matchesPairing(owner: String) = loadPairing()?.pairingId == owner
 
@@ -80,6 +84,12 @@ internal class DeviceCommandHandler(
                     throw CommandFailure("unpaired", "unpaired")
                 }
                 if (name == "display.get_night_dim") nightDimStatus() else applyNightDim(params)
+            }
+            "display.get_dashboard", "display.set_dashboard" -> {
+                if (ownerKey == null || store()?.matchesPairing(ownerKey) != true) {
+                    throw CommandFailure("unpaired", "unpaired")
+                }
+                if (name == "display.get_dashboard") dashboardStatus() else applyDashboard(params)
             }
             "echomuse.health" -> {
                 val rt = Runtime.getRuntime()

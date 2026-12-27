@@ -272,6 +272,12 @@ class MainActivity : Activity() {
     private lateinit var clockTextView: TextView
     private lateinit var dateTextView: TextView
     private lateinit var pinnedNoticeView: TextView
+    private lateinit var effieLineView: TextView
+    private lateinit var miseryLineView: TextView
+    private lateinit var dashboardUpdatedView: TextView
+    private lateinit var powerBodyView: TextView
+    private lateinit var scheduleBodyView: TextView
+    private lateinit var epgBodyView: TextView
     private lateinit var standbyNightBtn: TextView
     private lateinit var standbyPrimaryCard: FrameLayout
     private lateinit var standbyAvatarImage: ImageView
@@ -315,7 +321,6 @@ class MainActivity : Activity() {
     private lateinit var pairStatus: TextView
     private lateinit var wakeSwitch: android.widget.Switch
     private lateinit var chatButton: TextView
-    private lateinit var chatLabel: TextView
     private var chatDialog: AlertDialog? = null
     private lateinit var modeButtons: List<TextView>
     private lateinit var sensitivityButtons: Map<WakeSensitivity, TextView>
@@ -626,54 +631,24 @@ class MainActivity : Activity() {
         place(shade, 240, 0, 720, 480)
         val panel = FrameLayout(context).apply { clipChildren = false }
         addView(panel, MATCH_PARENT, MATCH_PARENT)
-        val brand = LinearLayout(context).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            chatLabel = label(getString(R.string.app_name), 24, true).apply {
-                icon(R.drawable.ic_wave, 34, mint)
-                gravity = Gravity.START or Gravity.CENTER_VERTICAL
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-            }
-            addView(chatLabel, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
-            micState = label("", 17, true).apply { setPadding(12, 0, 0, 0) }
-            addView(micState)
+
+        // Left half (480px): clock + avatar, host status, talk row.
+        val leftHalf = FrameLayout(context).apply { clipChildren = false }
+        panel.place(leftHalf, 0, 0, 480, 480)
+        clockTextView = label("", 144).apply {
+            typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
+            letterSpacing = -0.06f
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            maxLines = 1
         }
-        panel.place(brand, 40, 28, 310, 54)
-        standbyNightBtn = roundButton(R.drawable.ic_moon, getString(R.string.cd_auto_dim)) {
-            EchoMuseRuntime.cycleNightDimMode()
-        }.apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_PX, 18f)
-            typeface = Typeface.DEFAULT_BOLD
-            setPadding(8, 0, 8, 0)
-        }
-        panel.place(standbyNightBtn, 356, 28, 62, 54)
-        val gear = roundButton(R.drawable.ic_gear, getString(R.string.cd_settings)) {
-            walk.stop()
-            renderSettings(EchoMuseRuntime.state.value)
-            settingsOverlay.visibility = View.VISIBLE
-        }
-        panel.place(gear, 424, 28, 54, 54)
-        val clock = FrameLayout(context).apply {
-            clockTextView = label("", 144).apply {
-                typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
-                letterSpacing = -0.04f
-                gravity = Gravity.START or Gravity.CENTER_VERTICAL
-            }
-            place(clockTextView, 0, 0, 420, 170)
-            dateTextView = label("", 26).apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL }
-            place(dateTextView, 9, 157, 410, 42)
-            pinnedNoticeView = label("", 17).apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL }
-            place(pinnedNoticeView, 9, 200, 426, 56)
-        }
-        panel.place(clock, 35, 105, 440, 256)
-        clock.pivotY = 105f
-        clock.pivotX = 172f
+        leftHalf.place(clockTextView, 16, 14, 326, 150)
+        // Avatar diameter is 80% of the 150px clock height; bottoms align at y=164.
         val portrait = FrameLayout(context).apply {
-            background = roundedBg(0x17FFFFFF, 224f)
+            background = roundedBg(0x17FFFFFF, 60f)
         }
-        panel.place(portrait, 496, 16, 448, 448)
-        val rim = View(context).apply { background = roundedBg(0x75FFFFFF, 214f) }
-        portrait.place(rim, 10, 10, 428, 428)
+        leftHalf.place(portrait, 340, 44, 120, 120)
+        val rim = View(context).apply { background = roundedBg(0x75FFFFFF, 56f) }
+        portrait.place(rim, 4, 4, 112, 112)
         standbyPrimaryCard = object : FrameLayout(context) {
             override fun dispatchTouchEvent(event: MotionEvent): Boolean {
                 if (event.actionMasked == MotionEvent.ACTION_DOWN &&
@@ -681,28 +656,115 @@ class MainActivity : Activity() {
                 return super.dispatchTouchEvent(event)
             }
         }.apply {
-            background = roundedBg(Color.WHITE, 210f)
-            outlineProvider = roundedOutline(210f)
+            background = roundedBg(Color.WHITE, 53f)
+            outlineProvider = roundedOutline(53f)
             clipToOutline = true
             contentDescription = getString(R.string.cd_talk_with_muse)
         }
-        portrait.place(standbyPrimaryCard, 14, 14, 420, 420)
+        portrait.place(standbyPrimaryCard, 7, 7, 106, 106)
         standbyAvatarImage = ImageView(context).apply { scaleType = ImageView.ScaleType.FIT_CENTER }
-        standbyPrimaryCard.place(standbyAvatarImage, 19, 38, 382, 382)
+        standbyPrimaryCard.place(standbyAvatarImage, 8, 10, 90, 90)
         standbyAvatarVideo = avatarVideo()
-        standbyPrimaryCard.place(standbyAvatarVideo, 19, 38, 382, 382)
-        standbyPrimaryTitle = label("", 23, true).apply {
+        standbyPrimaryCard.place(standbyAvatarVideo, 8, 10, 90, 90)
+        standbyPrimaryTitle = label("", 15, true).apply {
             setTextColor(ink)
-            setPadding(44, 0, 44, 0)
+            setPadding(14, 0, 14, 0)
         }
         standbyPrimaryCard.addView(standbyPrimaryTitle, MATCH_PARENT, MATCH_PARENT)
+        dateTextView = label("", 26).apply {
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        leftHalf.place(dateTextView, 28, 168, 420, 38)
+        val hostPanel = FrameLayout(context).apply {
+            background = roundedBg(0x2E0A1536, 18f, 0x2BFFFFFF, 1)
+        }
+        leftHalf.place(hostPanel, 24, 212, 432, 168)
+        effieLineView = label("", 24, true).apply {
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        hostPanel.place(effieLineView, 18, 12, 396, 40)
+        miseryLineView = label("", 24, true).apply {
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        hostPanel.place(miseryLineView, 18, 54, 396, 40)
+        // display.card one-liner (e.g. morning signage) lives in the host panel.
+        pinnedNoticeView = label("", 18).apply {
+            setTextColor(mint)
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        hostPanel.place(pinnedNoticeView, 18, 100, 286, 34)
+        dashboardUpdatedView = label("", 16).apply {
+            setTextColor(0xFFB4C1DF.toInt())
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        hostPanel.place(dashboardUpdatedView, 308, 100, 106, 34)
         talk = label("", 25, true).apply {
             setTextColor(ink)
             maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
             setOnClickListener { standbyPrimaryCard.performClick() }
         }
-        panel.place(talk, 40, 372, 438, 74)
-        walk = StandbyMotion(panel, lake, shade, portrait, clock, talk, listOf(gear, standbyNightBtn, brand))
+        // 60% of the former 438px width, 80% of the former 74px height, left-aligned.
+        leftHalf.place(talk, 24, 394, 263, 59)
+        micState = label("", 1).apply {
+            background = roundedBg(0x12FFFFFF, 27f, 0x2BFFFFFF, 1)
+            setPadding(14, 0, 14, 0)
+        }
+        leftHalf.place(micState, 295, 397, 54, 54)
+        standbyNightBtn = roundButton(R.drawable.ic_moon, getString(R.string.cd_auto_dim)) {
+            EchoMuseRuntime.cycleNightDimMode()
+        }.apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_PX, 18f)
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(8, 0, 8, 0)
+        }
+        leftHalf.place(standbyNightBtn, 355, 397, 54, 54)
+        val gear = roundButton(R.drawable.ic_gear, getString(R.string.cd_settings)) {
+            walk.stop()
+            renderSettings(EchoMuseRuntime.state.value)
+            settingsOverlay.visibility = View.VISIBLE
+        }
+        leftHalf.place(gear, 415, 397, 54, 54)
+
+        // Right half (480px): three stacked translucent panels.
+        val rightHalf = FrameLayout(context).apply { clipChildren = false }
+        panel.place(rightHalf, 480, 0, 480, 480)
+        fun dashboardPanel(titleRes: Int, y: Int, h: Int, bodyMaxLines: Int): TextView {
+            val box = FrameLayout(context).apply {
+                background = roundedBg(0x2E0A1536, 18f, 0x2BFFFFFF, 1)
+            }
+            rightHalf.place(box, 24, y, 432, h)
+            val title = label(getString(titleRes), 19, true).apply {
+                setTextColor(mint)
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            box.place(title, 18, 8, 396, 30)
+            val body = label("", 23).apply {
+                gravity = Gravity.START or Gravity.TOP
+                setLineSpacing(4f, 1f)
+                this.maxLines = bodyMaxLines
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            box.place(body, 18, 42, 396, h - 50)
+            return body
+        }
+        powerBodyView = dashboardPanel(R.string.dashboard_power_title, 16, 132, 3)
+        scheduleBodyView = dashboardPanel(R.string.dashboard_schedule_title, 160, 156, 3)
+        epgBodyView = dashboardPanel(R.string.dashboard_epg_title, 328, 136, 2)
+
+        walk = StandbyMotion(panel, lake, shade, leftHalf, rightHalf)
     }
 
     private fun buildCallLayout() = FrameLayout(this).apply {
@@ -1138,12 +1200,6 @@ class MainActivity : Activity() {
     }
 
     private fun renderStandby(st: EchoMuseUiState) {
-        val label = when (val selected = st.chats?.selected) {
-            ChatTargets.MAIN -> getString(R.string.app_name)
-            null -> getString(R.string.standby_chat_load_error)
-            else -> selected
-        }
-        if (chatLabel.text != label) chatLabel.text = label
         val muted = st.hardwareMicMuted
         val blocked = muted && st.errorSeverity == ErrorSeverity.NONE
         standbyPrimaryCard.isEnabled = !blocked
@@ -1155,16 +1211,16 @@ class MainActivity : Activity() {
         }
         if (talk.text != action) {
             talk.text = action
-            val inset = if (blocked || st.errorSeverity != ErrorSeverity.NONE) 16 else 96
+            val inset = 16
             talk.setPadding(inset, 0, inset, 0)
-            talk.background = roundedBg(if (blocked) 0x20FFFFFF else mint, 37f)
+            talk.background = roundedBg(if (blocked) 0x20FFFFFF else mint, 30f)
             talk.setTextColor(if (blocked) Color.WHITE else ink)
             if (blocked || st.errorSeverity != ErrorSeverity.NONE) talk.setCompoundDrawables(null, null, null, null)
             else talk.icon(R.drawable.ic_mic, 30, ink)
         }
         if (micState.tag != muted) {
             micState.tag = muted
-            micState.text = if (muted) getString(R.string.standby_mic_off) else ""
+            micState.text = ""
             micState.contentDescription = if (muted) getString(R.string.cd_mic_off) else getString(R.string.cd_mic_on)
             micState.setTextColor(0xFFFF949A.toInt())
             micState.icon(if (muted) R.drawable.ic_muted else R.drawable.ic_mic, 25,
@@ -1191,6 +1247,16 @@ class MainActivity : Activity() {
             }
         }
         pinnedNoticeView.text = st.pinnedNotice.ifEmpty { if (!st.linkConnected) st.linkStatusText else "" }
+        val dash = st.dashboard
+        val noData = getString(R.string.dashboard_no_data)
+        effieLineView.text = dash.effieText.ifEmpty { "effie $noData" }
+        effieLineView.setTextColor(if (dash.effieAlert) 0xFFFF6B6B.toInt() else Color.WHITE)
+        miseryLineView.text = dash.miseryText.ifEmpty { "misery $noData" }
+        miseryLineView.setTextColor(if (dash.miseryAlert) 0xFFFF6B6B.toInt() else Color.WHITE)
+        dashboardUpdatedView.text = dash.updatedAt
+        powerBodyView.text = dash.powerText.ifEmpty { noData }
+        scheduleBodyView.text = dash.scheduleText.ifEmpty { noData }
+        epgBodyView.text = dash.epgText.ifEmpty { noData }
         val hasAvatar = st.errorSeverity == ErrorSeverity.NONE && st.avatarAssets.hasAnyMedia
         standbyPrimaryTitle.visibility = if (hasAvatar) View.GONE else View.VISIBLE
         if (hasAvatar) {

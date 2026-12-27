@@ -88,6 +88,10 @@
     <string name="standby_action_unmute_top">Turn on mic with top button</string>
     <string name="standby_action_tap_to_talk">Tap to talk</string>
     <string name="standby_mic_off">Mic OFF</string>
+    <string name="dashboard_power_title">effie power (last hour)</string>
+    <string name="dashboard_schedule_title">Upcoming</string>
+    <string name="dashboard_epg_title">EPGStation reservations</string>
+    <string name="dashboard_no_data">—</string>
     <string name="standby_long_press_wifi">\nLong-press for Wi-Fi settings</string>
 
     <string name="call_jump_latest">↓ Latest</string>

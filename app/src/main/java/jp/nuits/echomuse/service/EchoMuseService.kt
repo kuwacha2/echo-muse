@@ -141,6 +141,7 @@ data class EchoMuseUiState(
     val transcriptText: String = "",
     val hangupSeconds: Int = 0,
     val pinnedNotice: String = "",
+    val dashboard: DashboardState = DashboardState(),
     val nightDimMode: NightDimMode = NightDimMode.AUTO,
     /** Effective dimming right now (mode + ambient light). */
     val nightDimActive: Boolean = false,
@@ -385,7 +386,8 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
 - Example request "Use a side chat called Living Room from next time" means select Living Room for future calls. If missing, follow the creation steps above. Report success only from the result. Never retry a failed creation automatically.
 - Changing the destination keeps the live call in its original chat. Tell the user to end the call and say "Hey Muse" or tap to start the next one. The selection persists. History is not copied.
 - Supports `echomuse.health` to inspect `sdk_version`, uptime, memory, and wake-word status.
-- Supports `display.card` to pin or clear a short reminder or status note on the ambient clock screen.
+- Supports `display.card` to pin or clear a short note shown in the standby host-status panel.
+- Standby dashboard panels are fed with `display.set_dashboard` (all fields optional, partial updates merge and persist): effie_text/effie_alert, misery_text/misery_alert for host lines (alert=true renders red), power_text, schedule_text (up to 3 lines), epg_text (up to 2 lines), updated_at. Read current values with `display.get_dashboard`.
 - Supports `sound.play` to play an MP3 file stored on this VM (up to 512 KiB and 30 seconds).
 - Use `audio.set_volume` for media volume and `display.set_brightness` for system brightness. Both take an integer percent (0-100).
 - Night auto-dim follows the room light sensor. Read `display.get_night_dim` before relative requests (e.g. "a bit brighter at night"), then `display.set_night_dim` with mode (auto/night/day), night_brightness_percent (0-50, lower is darker), threshold_lux, or calibrate_threshold=true to treat the current room light as dark.
@@ -403,6 +405,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             }
         }
         refreshStateFromDisk()
+        ensureDashboard()
         ensureNightDim()
         ensureBackgroundLoops()
     }
@@ -578,6 +581,77 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         if (_state.value.wakeSensitivity == next) return
         _state.update { it.copy(wakeSensitivity = next) }
         capture.restartAudioLoop()
+    }
+
+    // --- Standby dashboard ----------------------------------------------
+
+    private var dashboardStore: DashboardStore? = null
+    @Volatile
+    private var dashboardState = DashboardState()
+
+    private fun ensureDashboard() {
+        val ctx = appContext ?: return
+        synchronized(this) {
+            if (dashboardStore != null) return
+            val store = DashboardStore(ctx)
+            dashboardStore = store
+            dashboardState = store.load()
+        }
+        val loaded = dashboardState
+        _state.update { it.copy(dashboard = loaded) }
+    }
+
+    internal fun dashboardStatusJson(): JSONObject {
+        val d = dashboardState
+        return JSONObject()
+            .put("effie_text", d.effieText)
+            .put("effie_alert", d.effieAlert)
+            .put("misery_text", d.miseryText)
+            .put("misery_alert", d.miseryAlert)
+            .put("power_text", d.powerText)
+            .put("schedule_text", d.scheduleText)
+            .put("epg_text", d.epgText)
+            .put("updated_at", d.updatedAt)
+    }
+
+    internal fun applyDashboardCommand(params: JSONObject): JSONObject {
+        fun textField(name: String): String? {
+            if (!params.has(name) || params.isNull(name)) return null
+            val value = params.opt(name)
+            if (value !is String) throw CommandFailure("invalid_params", "$name must be a string")
+            return value
+        }
+        fun boolField(name: String): Boolean? {
+            if (!params.has(name) || params.isNull(name)) return null
+            val value = params.opt(name)
+            if (value !is Boolean) throw CommandFailure("invalid_params", "$name must be a boolean")
+            return value
+        }
+        val update = DashboardUpdate(
+            effieText = textField("effie_text"),
+            effieAlert = boolField("effie_alert"),
+            miseryText = textField("misery_text"),
+            miseryAlert = boolField("misery_alert"),
+            powerText = textField("power_text"),
+            scheduleText = textField("schedule_text"),
+            epgText = textField("epg_text"),
+            updatedAt = textField("updated_at"),
+        )
+        if (update.isEmpty) {
+            throw CommandFailure(
+                "invalid_params",
+                "pass at least one of effie_text, effie_alert, misery_text, misery_alert, " +
+                    "power_text, schedule_text, epg_text, updated_at",
+            )
+        }
+        ensureDashboard()
+        synchronized(this) {
+            dashboardState = dashboardState.merged(update)
+            dashboardStore?.save(dashboardState)
+        }
+        val next = dashboardState
+        _state.update { it.copy(dashboard = next) }
+        return dashboardStatusJson()
     }
 
     // --- Night auto-dim -------------------------------------------------
@@ -2121,6 +2195,24 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                 ),
             ) { params -> invokeGuarded("display.card", params) },
             Command(
+                name = "display.get_dashboard",
+                description = "Read the standby dashboard panels currently shown on Echo Show 5: host status lines and alert flags, power, schedule, EPG reservation text, and updated_at.",
+            ) { params -> invokeGuarded("display.get_dashboard", params) },
+            Command(
+                name = "display.set_dashboard",
+                description = "Update standby dashboard panels on Echo Show 5. All fields optional; omitted fields keep previous values and values persist across restarts. effie_text/misery_text are one-line host status (alert=true renders the line red), power_text is the power panel body, schedule_text up to 3 lines, epg_text up to 2 lines, updated_at a short freshness label. Empty string clears a field.",
+                optional = mapOf(
+                    "effie_text" to Parameter(JsonType.STRING, "One-line effie status, e.g. 'effie 正常'."),
+                    "effie_alert" to Parameter(JsonType.BOOLEAN, "Render the effie line red when true."),
+                    "misery_text" to Parameter(JsonType.STRING, "One-line misery status, e.g. 'misery 正常'."),
+                    "misery_alert" to Parameter(JsonType.BOOLEAN, "Render the misery line red when true."),
+                    "power_text" to Parameter(JsonType.STRING, "Power panel body, up to 3 lines."),
+                    "schedule_text" to Parameter(JsonType.STRING, "Upcoming schedule panel body, up to 3 lines."),
+                    "epg_text" to Parameter(JsonType.STRING, "EPG reservation panel body, up to 2 lines."),
+                    "updated_at" to Parameter(JsonType.STRING, "Short freshness label, e.g. '12:05 更新'."),
+                ),
+            ) { params -> invokeGuarded("display.set_dashboard", params) },
+            Command(
                 name = "audio.set_volume",
                 description = "Set media volume to the nearest supported step. Zero mutes playback.",
                 required = percentParam,
@@ -2172,6 +2264,8 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         _state, { store }, { appContext }, ::closeSoundPlayer,
         nightDimStatus = ::nightDimStatusJson,
         applyNightDim = ::applyNightDimCommand,
+        dashboardStatus = ::dashboardStatusJson,
+        applyDashboard = ::applyDashboardCommand,
     )
 
     internal fun executeDeviceCommand(
