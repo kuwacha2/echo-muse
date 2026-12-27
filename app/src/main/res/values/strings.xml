@@ -83,10 +83,6 @@
     <string name="suspended_footer">Sign in with the same account. Echo Muse will reconnect automatically.</string>
 
     <string name="standby_chat_load_error">Chat load error</string>
-    <string name="standby_action_repair">Start re-pairing</string>
-    <string name="standby_action_reconnect">Reconnect</string>
-    <string name="standby_action_unmute_top">Turn on mic with top button</string>
-    <string name="standby_action_tap_to_talk">Tap to talk</string>
     <string name="standby_mic_off">Mic OFF</string>
     <string name="dashboard_power_title">effie power</string>
     <string name="dashboard_schedule_title">Upcoming</string>

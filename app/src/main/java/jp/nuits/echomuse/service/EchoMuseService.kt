@@ -389,7 +389,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
 - Changing the destination keeps the live call in its original chat. Tell the user to end the call and say "Hey Muse" or tap to start the next one. The selection persists. History is not copied.
 - Supports `echomuse.health` to inspect `sdk_version`, uptime, memory, and wake-word status.
 - Supports `display.card` to pin or clear a short note shown in the standby host-status panel.
-- Standby dashboard panels are fed with `display.set_dashboard` (all fields optional, partial updates merge and persist): effie_text/effie_alert, misery_text/misery_alert for host lines (alert=true renders red), power_text, schedule_text (up to 3 lines), epg_text (up to 2 lines), updated_at. Read current values with `display.get_dashboard`.
+- Standby dashboard panels are fed with `display.set_dashboard` (all fields optional, partial updates merge and persist): effie_text/effie_alert, misery_text/misery_alert for host lines (alert=true renders red), power_text, schedule_text (up to 3 lines), epg_text (up to 2 lines), updated_at, usage_percent (token usage vs weekly limit, 0-100, drawn as a ring around the avatar). Read current values with `display.get_dashboard`.
 - Supports `sound.play` to play an MP3 file stored on this VM (up to 512 KiB and 30 seconds).
 - Use `audio.set_volume` for media volume and `display.set_brightness` for system brightness. Both take an integer percent (0-100).
 - Night auto-dim follows the room light sensor. Read `display.get_night_dim` before relative requests (e.g. "a bit brighter at night"), then `display.set_night_dim` with mode (auto/night/day), night_brightness_percent (0-50, lower is darker), threshold_lux, or calibrate_threshold=true to treat the current room light as dark.
@@ -617,6 +617,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             .put("schedule_text", d.scheduleText)
             .put("epg_text", d.epgText)
             .put("updated_at", d.updatedAt)
+            .put("usage_percent", d.usagePercent ?: JSONObject.NULL)
     }
 
     internal fun applyDashboardCommand(params: JSONObject): JSONObject {
@@ -632,6 +633,12 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             if (value !is Boolean) throw CommandFailure("invalid_params", "$name must be a boolean")
             return value
         }
+        fun numberField(name: String): Double? {
+            if (!params.has(name) || params.isNull(name)) return null
+            val value = params.opt(name)
+            if (value !is Number) throw CommandFailure("invalid_params", "$name must be a number")
+            return value.toDouble()
+        }
         val update = DashboardUpdate(
             effieText = textField("effie_text"),
             effieAlert = boolField("effie_alert"),
@@ -641,12 +648,13 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             scheduleText = textField("schedule_text"),
             epgText = textField("epg_text"),
             updatedAt = textField("updated_at"),
+            usagePercent = numberField("usage_percent"),
         )
         if (update.isEmpty) {
             throw CommandFailure(
                 "invalid_params",
                 "pass at least one of effie_text, effie_alert, misery_text, misery_alert, " +
-                    "power_text, schedule_text, epg_text, updated_at",
+                    "power_text, schedule_text, epg_text, updated_at, usage_percent",
             )
         }
         ensureDashboard()
@@ -662,7 +670,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
     // --- BLE plug power -------------------------------------------------
     // Continuous LOW_POWER scan; see BlePowerMonitor for rationale. The
     // watchdog recovers from late permission grants / Bluetooth toggles and
-    // drives the stale transition back to the feeder-only display.
+    // drives the stale transition (last value kept, rendered grey).
 
     private var blePowerMonitor: BlePowerMonitor? = null
     private var blePowerWatchdogJob: Job? = null
@@ -705,6 +713,8 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             .put("ble_is_on", if (fresh) reading.isOn else JSONObject.NULL)
             .put("ble_overload", if (fresh) reading.overload else JSONObject.NULL)
             .put("ble_scanning", blePowerMonitor?.isScanning() ?: false)
+            .put("ble_stale", reading != null && !fresh)
+            .put("ble_last_power_w", reading?.powerWatts ?: JSONObject.NULL)
             .put("feeder_power_text", dashboardState.powerText)
     }
 
@@ -2250,11 +2260,11 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             ) { params -> invokeGuarded("display.card", params) },
             Command(
                 name = "display.get_dashboard",
-                description = "Read the standby dashboard panels currently shown on Echo Show 5: host status lines and alert flags, power, schedule, EPG reservation text, and updated_at.",
+                description = "Read the standby dashboard panels currently shown on Echo Show 5: host status lines and alert flags, power, schedule, EPG reservation text, updated_at, and usage_percent (null until first fed).",
             ) { params -> invokeGuarded("display.get_dashboard", params) },
             Command(
                 name = "display.set_dashboard",
-                description = "Update standby dashboard panels on Echo Show 5. All fields optional; omitted fields keep previous values and values persist across restarts. effie_text/misery_text are one-line host status (alert=true renders the line red), power_text is the power panel body, schedule_text up to 3 lines, epg_text up to 2 lines, updated_at a short freshness label. Empty string clears a field.",
+                description = "Update standby dashboard panels on Echo Show 5. All fields optional; omitted fields keep previous values and values persist across restarts. effie_text/misery_text are one-line host status (alert=true renders the line red), power_text is the power panel body, schedule_text up to 3 lines, epg_text up to 2 lines, updated_at a short freshness label, usage_percent token usage vs weekly limit 0-100 drawn as a ring around the avatar. Empty string clears a text field.",
                 optional = mapOf(
                     "effie_text" to Parameter(JsonType.STRING, "One-line effie status, e.g. 'effie 正常'."),
                     "effie_alert" to Parameter(JsonType.BOOLEAN, "Render the effie line red when true."),
@@ -2264,6 +2274,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                     "schedule_text" to Parameter(JsonType.STRING, "Upcoming schedule panel body, up to 3 lines."),
                     "epg_text" to Parameter(JsonType.STRING, "EPG reservation panel body, up to 2 lines."),
                     "updated_at" to Parameter(JsonType.STRING, "Short freshness label, e.g. '12:05 更新'."),
+                    "usage_percent" to Parameter(JsonType.NUMBER, "Token usage vs weekly limit, 0 to 100; drawn as a ring around the avatar. Values are clamped."),
                 ),
             ) { params -> invokeGuarded("display.set_dashboard", params) },
             Command(

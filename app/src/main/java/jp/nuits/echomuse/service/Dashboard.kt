@@ -22,6 +22,8 @@ data class DashboardState(
     val epgText: String = "",
     /** Free-form freshness label, e.g. "12:05 更新". */
     val updatedAt: String = "",
+    /** Token usage vs weekly limit, 0-100; null until first fed. */
+    val usagePercent: Int? = null,
 ) {
     fun merged(update: DashboardUpdate): DashboardState = copy(
         effieText = update.effieText ?: effieText,
@@ -32,6 +34,8 @@ data class DashboardState(
         scheduleText = update.scheduleText ?: scheduleText,
         epgText = update.epgText ?: epgText,
         updatedAt = update.updatedAt ?: updatedAt,
+        usagePercent = update.usagePercent?.let { UsageRingLogic.clampPercent(it) }
+            ?: usagePercent,
     ).sanitized()
 
     fun sanitized(): DashboardState = copy(
@@ -41,6 +45,7 @@ data class DashboardState(
         scheduleText = cleanLines(scheduleText, MAX_SCHEDULE_LINES, MAX_LINE_CHARS),
         epgText = cleanLines(epgText, MAX_EPG_LINES, MAX_LINE_CHARS),
         updatedAt = cleanLine(updatedAt, MAX_UPDATED_AT_CHARS),
+        usagePercent = usagePercent?.coerceIn(0, 100),
     )
 
     companion object {
@@ -74,11 +79,72 @@ data class DashboardUpdate(
     val scheduleText: String? = null,
     val epgText: String? = null,
     val updatedAt: String? = null,
+    val usagePercent: Double? = null,
 ) {
     val isEmpty: Boolean
         get() = effieText == null && effieAlert == null && miseryText == null &&
             miseryAlert == null && powerText == null && scheduleText == null &&
-            epgText == null && updatedAt == null
+            epgText == null && updatedAt == null && usagePercent == null
+}
+
+/** One dashboard row split into a fixed-width head column and body text. */
+data class DashboardColumnLine(val head: String, val body: String)
+
+/**
+ * Splits feeder lines into head/body columns so status, schedule items and
+ * program titles start at the same x regardless of head length. Feeder
+ * formats are unchanged; lines that do not match fall back to body-only.
+ */
+internal object DashboardColumns {
+    private val DATE = Regex("""\d{1,2}/\d{1,2}""")
+    private val TIME = Regex("""\d{1,2}:\d{2}""")
+
+    /** "effie 正常" / "misery ⚠ failed 1件" -> name column + status. */
+    fun host(line: String): DashboardColumnLine {
+        val parts = line.trim().split(Regex("""\s+"""), limit = 2)
+        return if (parts.size == 2) DashboardColumnLine(parts[0], parts[1])
+        else DashboardColumnLine(parts.firstOrNull() ?: "", "")
+    }
+
+    /** "1/13 3DGS再撮影の日程相談" -> date column + item. */
+    fun schedule(line: String): DashboardColumnLine {
+        val parts = line.trim().split(Regex("""\s+"""), limit = 2)
+        return if (parts.size == 2 && DATE.matches(parts[0])) {
+            DashboardColumnLine(parts[0], parts[1])
+        } else {
+            DashboardColumnLine("", line.trim())
+        }
+    }
+
+    /** "12/27 22:30 M-1グランプリ2026" -> datetime column + title. */
+    fun epg(line: String): DashboardColumnLine {
+        val parts = line.trim().split(Regex("""\s+"""), limit = 3)
+        return if (parts.size == 3 && DATE.matches(parts[0]) && TIME.matches(parts[1])) {
+            DashboardColumnLine("${parts[0]} ${parts[1]}", parts[2])
+        } else {
+            DashboardColumnLine("", line.trim())
+        }
+    }
+}
+
+enum class UsageLevel { NORMAL, WARNING, CRITICAL }
+
+/** Token-usage ring around the standby avatar (weekly limit percent). */
+internal object UsageRingLogic {
+    const val WARNING_ABOVE = 80
+    const val CRITICAL_AT = 95
+
+    fun clampPercent(value: Double): Int =
+        if (value.isNaN()) 0 else kotlin.math.floor(value + 0.5).toInt().coerceIn(0, 100)
+
+    fun level(percent: Int): UsageLevel = when {
+        percent >= CRITICAL_AT -> UsageLevel.CRITICAL
+        percent > WARNING_ABOVE -> UsageLevel.WARNING
+        else -> UsageLevel.NORMAL
+    }
+
+    /** Percent label under the avatar; empty until usage is first fed. */
+    fun label(percent: Int?): String = percent?.let { "${it.coerceIn(0, 100)}%" } ?: ""
 }
 
 /** Persists [DashboardState] so panels survive app/device restarts. */
@@ -94,6 +160,7 @@ internal class DashboardStore(context: Context) {
         scheduleText = prefs.getString(KEY_SCHEDULE_TEXT, "") ?: "",
         epgText = prefs.getString(KEY_EPG_TEXT, "") ?: "",
         updatedAt = prefs.getString(KEY_UPDATED_AT, "") ?: "",
+        usagePercent = prefs.getInt(KEY_USAGE_PERCENT, NO_USAGE).takeIf { it >= 0 },
     ).sanitized()
 
     fun save(state: DashboardState) {
@@ -107,6 +174,7 @@ internal class DashboardStore(context: Context) {
             .putString(KEY_SCHEDULE_TEXT, clean.scheduleText)
             .putString(KEY_EPG_TEXT, clean.epgText)
             .putString(KEY_UPDATED_AT, clean.updatedAt)
+            .putInt(KEY_USAGE_PERCENT, clean.usagePercent ?: NO_USAGE)
             .apply()
     }
 
@@ -120,5 +188,7 @@ internal class DashboardStore(context: Context) {
         const val KEY_SCHEDULE_TEXT = "schedule_text"
         const val KEY_EPG_TEXT = "epg_text"
         const val KEY_UPDATED_AT = "updated_at"
+        const val KEY_USAGE_PERCENT = "usage_percent"
+        const val NO_USAGE = -1
     }
 }

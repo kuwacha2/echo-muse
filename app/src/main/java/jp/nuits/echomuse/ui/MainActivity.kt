@@ -1,6 +1,7 @@
 package jp.nuits.echomuse.ui
 
 import android.Manifest
+import android.animation.ValueAnimator
 import jp.nuits.echomuse.R
 import android.app.Activity
 import android.app.AlertDialog
@@ -35,6 +36,7 @@ import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.animation.DecelerateInterpolator
 import android.view.Surface
 import android.view.TextureView
 import android.view.View
@@ -66,6 +68,10 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import jp.nuits.echomuse.service.BlePowerLogic
+import jp.nuits.echomuse.service.DashboardColumnLine
+import jp.nuits.echomuse.service.DashboardColumns
+import jp.nuits.echomuse.service.UsageLevel
+import jp.nuits.echomuse.service.UsageRingLogic
 import jp.nuits.echomuse.service.CallPhase
 import jp.nuits.echomuse.service.CommandPermissions
 import jp.nuits.echomuse.service.EchoMuseRuntime
@@ -78,7 +84,9 @@ import jp.nuits.echomuse.service.ScreenStage
 import jp.nuits.muse.protocol.AvatarAssets
 import jp.nuits.muse.protocol.GadgetStateStore
 import jp.nuits.muse.wakeword.WakeSensitivity
+import java.time.Instant
 import java.time.LocalDateTime
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.PI
@@ -252,6 +260,86 @@ class StageVisualizerView(context: android.content.Context) : View(context) {
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, resources.displayMetrics)
 }
 
+/**
+ * Token-usage ring drawn around the standby avatar: ~8px stroke, starting
+ * at the top and sweeping clockwise, faint track for the unused portion.
+ * Blue normally, yellow above 80%, red at 95%+. Non-clickable so avatar
+ * taps pass through to the card underneath.
+ */
+class UsageRingView(context: android.content.Context) : View(context) {
+    private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = STROKE_PX
+        color = 0x2EFFFFFF
+    }
+    private val valuePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = STROKE_PX
+        strokeCap = Paint.Cap.ROUND
+        color = COLOR_NORMAL
+    }
+    private val rect = RectF()
+    private var displayedPercent: Float? = null
+    private var targetPercent: Int? = null
+    private var animator: ValueAnimator? = null
+
+    /** Null percent draws the track only (usage never fed yet). */
+    fun setUsage(percent: Int?) {
+        val target = percent?.coerceIn(0, 100)
+        // renderStandby runs on every state change; do not restart the
+        // animation when the target has not moved.
+        if (target == targetPercent) {
+            invalidate()
+            return
+        }
+        targetPercent = target
+        valuePaint.color = when (target?.let { UsageRingLogic.level(it) }) {
+            UsageLevel.CRITICAL -> COLOR_CRITICAL
+            UsageLevel.WARNING -> COLOR_WARNING
+            else -> COLOR_NORMAL
+        }
+        if (target == null) {
+            animator?.cancel()
+            displayedPercent = null
+            invalidate()
+            return
+        }
+        val from = displayedPercent ?: 0f
+        if (from == target.toFloat()) {
+            invalidate()
+            return
+        }
+        animator?.cancel()
+        animator = ValueAnimator.ofFloat(from, target.toFloat()).apply {
+            duration = 600L
+            interpolator = DecelerateInterpolator()
+            addUpdateListener {
+                displayedPercent = it.animatedValue as Float
+                invalidate()
+            }
+            start()
+        }
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val inset = STROKE_PX / 2f + 1f
+        rect.set(inset, inset, width - inset, height - inset)
+        canvas.drawArc(rect, 0f, 360f, false, trackPaint)
+        val percent = displayedPercent ?: return
+        if (percent > 0f) {
+            canvas.drawArc(rect, -90f, 360f * percent / 100f, false, valuePaint)
+        }
+    }
+
+    companion object {
+        const val STROKE_PX = 8f
+        val COLOR_NORMAL = 0xFF4C9AFF.toInt()
+        val COLOR_WARNING = 0xFFFFC94D.toInt()
+        val COLOR_CRITICAL = 0xFFFF6B6B.toInt()
+    }
+}
+
 class MainActivity : Activity() {
     private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var clockJob: Job? = null
@@ -268,17 +356,22 @@ class MainActivity : Activity() {
     private lateinit var settingsOverlay: FrameLayout
 
     private lateinit var micState: TextView
-    private lateinit var talk: TextView
     private lateinit var walk: StandbyMotion
     private lateinit var clockTextView: TextView
     private lateinit var dateTextView: TextView
     private lateinit var pinnedNoticeView: TextView
-    private lateinit var effieLineView: TextView
-    private lateinit var miseryLineView: TextView
+    private lateinit var effieNameView: TextView
+    private lateinit var effieStatusView: TextView
+    private lateinit var miseryNameView: TextView
+    private lateinit var miseryStatusView: TextView
     private lateinit var dashboardUpdatedView: TextView
-    private lateinit var powerBodyViews: List<TextView>
-    private lateinit var scheduleBodyViews: List<TextView>
-    private lateinit var epgBodyViews: List<TextView>
+    private lateinit var powerCurrentView: TextView
+    private lateinit var powerTimeView: TextView
+    private lateinit var powerFeederViews: List<TextView>
+    private lateinit var scheduleRows: List<Pair<TextView, TextView>>
+    private lateinit var epgRows: List<Pair<TextView, TextView>>
+    private lateinit var usageRingView: UsageRingView
+    private lateinit var usagePercentView: TextView
     private lateinit var standbyNightBtn: TextView
     private lateinit var standbyPrimaryCard: FrameLayout
     private lateinit var standbyAvatarImage: ImageView
@@ -633,7 +726,7 @@ class MainActivity : Activity() {
         val panel = FrameLayout(context).apply { clipChildren = false }
         addView(panel, MATCH_PARENT, MATCH_PARENT)
 
-        // Left half (480px): clock + avatar, host status, talk row.
+        // Left half (480px): clock + avatar (usage ring), host status, buttons.
         val leftHalf = FrameLayout(context).apply { clipChildren = false }
         panel.place(leftHalf, 0, 0, 480, 480)
         clockTextView = label("", 144).apply {
@@ -672,28 +765,51 @@ class MainActivity : Activity() {
             setPadding(14, 0, 14, 0)
         }
         standbyPrimaryCard.addView(standbyPrimaryTitle, MATCH_PARENT, MATCH_PARENT)
+        // Token-usage ring around the avatar circumference (avatar itself
+        // keeps its size/position; bottom stays aligned with the clock).
+        // Non-clickable overlay: taps fall through to the avatar card.
+        usageRingView = UsageRingView(context).apply { isClickable = false }
+        leftHalf.place(usageRingView, 330, 34, 140, 140)
+        usagePercentView = label("", 18, true).apply {
+            gravity = Gravity.CENTER
+            maxLines = 1
+            isClickable = false
+        }
+        // Directly below the avatar, in the gap above the host panel.
+        leftHalf.place(usagePercentView, 340, 166, 120, 24)
         dateTextView = label("", 26).apply {
             gravity = Gravity.START or Gravity.CENTER_VERTICAL
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
-        leftHalf.place(dateTextView, 28, 168, 420, 38)
+        leftHalf.place(dateTextView, 28, 168, 300, 38)
         val hostPanel = FrameLayout(context).apply {
             background = roundedBg(0x2E0A1536, 18f, 0x2BFFFFFF, 1)
         }
         leftHalf.place(hostPanel, 24, 212, 432, 168)
-        effieLineView = label("", 24, true).apply {
-            gravity = Gravity.START or Gravity.CENTER_VERTICAL
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
+        // Host name in a fixed-width column (sized for "misery") so the
+        // status text starts at the same x on both lines.
+        fun hostRow(y: Int): Pair<TextView, TextView> {
+            val name = label("", 24, true).apply {
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            hostPanel.place(name, 18, y, 96, 40)
+            val status = label("", 24, true).apply {
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            hostPanel.place(status, 122, y, 292, 40)
+            return name to status
         }
-        hostPanel.place(effieLineView, 18, 12, 396, 40)
-        miseryLineView = label("", 24, true).apply {
-            gravity = Gravity.START or Gravity.CENTER_VERTICAL
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-        }
-        hostPanel.place(miseryLineView, 18, 54, 396, 40)
+        val (effieName, effieStatus) = hostRow(12)
+        effieNameView = effieName
+        effieStatusView = effieStatus
+        val (miseryName, miseryStatus) = hostRow(54)
+        miseryNameView = miseryName
+        miseryStatusView = miseryStatus
         // display.card one-liner (e.g. morning signage) lives in the host panel.
         pinnedNoticeView = label("", 18).apply {
             setTextColor(mint)
@@ -709,19 +825,13 @@ class MainActivity : Activity() {
             ellipsize = TextUtils.TruncateAt.END
         }
         hostPanel.place(dashboardUpdatedView, 308, 100, 106, 34)
-        talk = label("", 25, true).apply {
-            setTextColor(ink)
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-            setOnClickListener { standbyPrimaryCard.performClick() }
-        }
-        // 60% of the former 438px width, 80% of the former 74px height, left-aligned.
-        leftHalf.place(talk, 24, 394, 263, 59)
+        // No talk button: tapping the avatar starts listening. The
+        // remaining mic/dim/settings buttons sit left-aligned.
         micState = label("", 1).apply {
             background = roundedBg(0x12FFFFFF, 27f, 0x2BFFFFFF, 1)
             setPadding(14, 0, 14, 0)
         }
-        leftHalf.place(micState, 295, 397, 54, 54)
+        leftHalf.place(micState, 24, 397, 54, 54)
         standbyNightBtn = roundButton(R.drawable.ic_moon, getString(R.string.cd_auto_dim)) {
             EchoMuseRuntime.cycleNightDimMode()
         }.apply {
@@ -729,18 +839,18 @@ class MainActivity : Activity() {
             typeface = Typeface.DEFAULT_BOLD
             setPadding(8, 0, 8, 0)
         }
-        leftHalf.place(standbyNightBtn, 355, 397, 54, 54)
+        leftHalf.place(standbyNightBtn, 86, 397, 54, 54)
         val gear = roundButton(R.drawable.ic_gear, getString(R.string.cd_settings)) {
             walk.stop()
             renderSettings(EchoMuseRuntime.state.value)
             settingsOverlay.visibility = View.VISIBLE
         }
-        leftHalf.place(gear, 415, 397, 54, 54)
+        leftHalf.place(gear, 148, 397, 54, 54)
 
         // Right half (480px): three stacked translucent panels.
         val rightHalf = FrameLayout(context).apply { clipChildren = false }
         panel.place(rightHalf, 480, 0, 480, 480)
-        fun dashboardPanel(titleRes: Int, y: Int, h: Int, bodyMaxLines: Int): List<TextView> {
+        fun panelBox(titleRes: Int, y: Int, h: Int): FrameLayout {
             val box = FrameLayout(context).apply {
                 background = roundedBg(0x2E0A1536, 18f, 0x2BFFFFFF, 1)
             }
@@ -752,22 +862,65 @@ class MainActivity : Activity() {
                 ellipsize = TextUtils.TruncateAt.END
             }
             box.place(title, 18, 8, 396, 30)
-            // One single-line view per row so a long entry ellipsizes
-            // instead of wrapping and pushing the next row out.
+            return box
+        }
+        // Rows split into a fixed-width head column (date / datetime) and
+        // body text, one single-line view each so a long entry ellipsizes
+        // in its own column instead of wrapping or pushing rows out.
+        fun dashboardPanel(
+            titleRes: Int, y: Int, h: Int, bodyMaxLines: Int, headWidth: Int,
+        ): List<Pair<TextView, TextView>> {
+            val box = panelBox(titleRes, y, h)
             val lineH = (h - 50) / bodyMaxLines
             return (0 until bodyMaxLines).map { i ->
-                val line = label("", 23).apply {
+                val head = label("", 23).apply {
+                    setTextColor(0xFFB4C1DF.toInt())
                     gravity = Gravity.START or Gravity.CENTER_VERTICAL
                     maxLines = 1
                     ellipsize = TextUtils.TruncateAt.END
                 }
-                box.place(line, 18, 42 + i * lineH, 396, lineH)
-                line
+                box.place(head, 18, 42 + i * lineH, headWidth, lineH)
+                val body = label("", 23).apply {
+                    gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                }
+                box.place(body, 18 + headWidth + 8, 42 + i * lineH, 396 - headWidth - 8, lineH)
+                head to body
             }
         }
-        powerBodyViews = dashboardPanel(R.string.dashboard_power_title, 16, 132, 3)
-        scheduleBodyViews = dashboardPanel(R.string.dashboard_schedule_title, 160, 156, 3)
-        epgBodyViews = dashboardPanel(R.string.dashboard_epg_title, 328, 136, 2)
+        // Power panel (h=132): current BLE watts + reception time on the
+        // first row, feeder hourly Wh below, its time line smaller.
+        val powerBox = panelBox(R.string.dashboard_power_title, 16, 132)
+        powerCurrentView = label("", 30, true).apply {
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        powerBox.place(powerCurrentView, 18, 40, 260, 36)
+        powerTimeView = label("", 16).apply {
+            setTextColor(0xFFB4C1DF.toInt())
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        powerBox.place(powerTimeView, 286, 46, 128, 28)
+        val feederWh = label("", 23).apply {
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        powerBox.place(feederWh, 18, 80, 396, 28)
+        val feederTime = label("", 18).apply {
+            setTextColor(0xFFB4C1DF.toInt())
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        powerBox.place(feederTime, 18, 108, 396, 22)
+        powerFeederViews = listOf(feederWh, feederTime)
+        scheduleRows = dashboardPanel(R.string.dashboard_schedule_title, 160, 156, 3, 64)
+        epgRows = dashboardPanel(R.string.dashboard_epg_title, 328, 136, 2, 128)
 
         walk = StandbyMotion(panel, lake, shade, leftHalf, rightHalf)
     }
@@ -1208,21 +1361,6 @@ class MainActivity : Activity() {
         val muted = st.hardwareMicMuted
         val blocked = muted && st.errorSeverity == ErrorSeverity.NONE
         standbyPrimaryCard.isEnabled = !blocked
-        talk.isEnabled = !blocked
-        val action = when (st.errorSeverity) {
-            ErrorSeverity.AUTH_REQUIRED -> getString(R.string.standby_action_repair)
-            ErrorSeverity.NETWORK_WARNING -> getString(R.string.standby_action_reconnect)
-            else -> if (blocked) getString(R.string.standby_action_unmute_top) else getString(R.string.standby_action_tap_to_talk)
-        }
-        if (talk.text != action) {
-            talk.text = action
-            val inset = 16
-            talk.setPadding(inset, 0, inset, 0)
-            talk.background = roundedBg(if (blocked) 0x20FFFFFF else mint, 30f)
-            talk.setTextColor(if (blocked) Color.WHITE else ink)
-            if (blocked || st.errorSeverity != ErrorSeverity.NONE) talk.setCompoundDrawables(null, null, null, null)
-            else talk.icon(R.drawable.ic_mic, 30, ink)
-        }
         if (micState.tag != muted) {
             micState.tag = muted
             micState.text = ""
@@ -1254,29 +1392,54 @@ class MainActivity : Activity() {
         pinnedNoticeView.text = st.pinnedNotice.ifEmpty { if (!st.linkConnected) st.linkStatusText else "" }
         val dash = st.dashboard
         val noData = getString(R.string.dashboard_no_data)
-        effieLineView.text = dash.effieText.ifEmpty { "effie $noData" }
-        effieLineView.setTextColor(if (dash.effieAlert) 0xFFFF6B6B.toInt() else Color.WHITE)
-        miseryLineView.text = dash.miseryText.ifEmpty { "misery $noData" }
-        miseryLineView.setTextColor(if (dash.miseryAlert) 0xFFFF6B6B.toInt() else Color.WHITE)
-        dashboardUpdatedView.text = dash.updatedAt
-        fun fillPanel(views: List<TextView>, text: String) {
-            val lines = text.ifEmpty { noData }.split("\n")
-            views.forEachIndexed { i, v -> v.text = lines.getOrElse(i) { "" } }
+        fun fillHost(name: TextView, status: TextView, text: String, alert: Boolean) {
+            val line = DashboardColumns.host(text)
+            name.text = line.head
+            status.text = line.body
+            val color = if (alert) 0xFFFF6B6B.toInt() else Color.WHITE
+            name.setTextColor(color)
+            status.setTextColor(color)
         }
-        // Power panel: line 1 is near-real-time BLE watts (bigger, bold),
-        // feeder hourly-Wh text follows; stale BLE shows "— W".
-        val powerLines = BlePowerLogic.panelLines(
-            st.blePower, dash.powerText, SystemClock.elapsedRealtime(),
+        fillHost(effieNameView, effieStatusView, dash.effieText.ifEmpty { "effie $noData" }, dash.effieAlert)
+        fillHost(miseryNameView, miseryStatusView, dash.miseryText.ifEmpty { "misery $noData" }, dash.miseryAlert)
+        dashboardUpdatedView.text = dash.updatedAt
+        // Token-usage ring + percent label under the avatar.
+        usageRingView.setUsage(dash.usagePercent)
+        usagePercentView.text = UsageRingLogic.label(dash.usagePercent)
+        usagePercentView.setTextColor(
+            when (dash.usagePercent?.let { UsageRingLogic.level(it) }) {
+                UsageLevel.CRITICAL -> UsageRingView.COLOR_CRITICAL
+                UsageLevel.WARNING -> UsageRingView.COLOR_WARNING
+                else -> UsageRingView.COLOR_NORMAL
+            },
         )
-        powerBodyViews.forEachIndexed { i, v ->
-            v.text = powerLines.getOrElse(i) { "" }
-            if (i == 0) {
-                v.setTextSize(TypedValue.COMPLEX_UNIT_PX, 30f)
-                v.typeface = Typeface.DEFAULT_BOLD
+        // Power panel: current BLE watts (white fresh, grey last value
+        // when stale) with reception time right-aligned; feeder hourly
+        // Wh follows, its time line in a smaller font.
+        val reading = st.blePower
+        val fresh = BlePowerLogic.isFresh(reading, SystemClock.elapsedRealtime())
+        powerCurrentView.text = BlePowerLogic.currentWattsLabel(reading)
+        powerCurrentView.setTextColor(if (fresh) Color.WHITE else 0xFF8A94A6.toInt())
+        powerTimeView.text = reading?.updatedAtWallMs?.takeIf { it > 0L }?.let { wallMs ->
+            DateTimeFormatter.ofPattern("HH:mm", Locale.getDefault())
+                .format(Instant.ofEpochMilli(wallMs).atZone(ZoneId.systemDefault()))
+        } ?: ""
+        val feederLines = dash.powerText.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        powerFeederViews.forEachIndexed { i, v -> v.text = feederLines.getOrElse(i) { "" } }
+        fun fillRows(
+            rows: List<Pair<TextView, TextView>>,
+            text: String,
+            split: (String) -> DashboardColumnLine,
+        ) {
+            val lines = text.ifEmpty { noData }.split("\n")
+            rows.forEachIndexed { i, (head, body) ->
+                val line = lines.getOrNull(i)?.let(split)
+                head.text = line?.head ?: ""
+                body.text = line?.body ?: ""
             }
         }
-        fillPanel(scheduleBodyViews, dash.scheduleText)
-        fillPanel(epgBodyViews, dash.epgText)
+        fillRows(scheduleRows, dash.scheduleText, DashboardColumns::schedule)
+        fillRows(epgRows, dash.epgText, DashboardColumns::epg)
         val hasAvatar = st.errorSeverity == ErrorSeverity.NONE && st.avatarAssets.hasAnyMedia
         standbyPrimaryTitle.visibility = if (hasAvatar) View.GONE else View.VISIBLE
         if (hasAvatar) {

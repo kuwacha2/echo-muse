@@ -49,13 +49,27 @@ class BlePowerLogicTest {
         )
     }
 
-    @Test fun panelLinesStaleShowsDashAndCapsAtThree() {
+    @Test fun panelLinesStaleKeepsLastValueAndCapsAtThree() {
         val now = 200_000L
-        val reading = BlePowerReading(10.2, -39, true, false, now - 61_000)
+        val reading = BlePowerReading(10.2, -39, true, false, now - 61_000, stale = true)
+        // Stale keeps the last received value (UI renders it grey).
         assertEquals(
-            listOf("— W", "a", "b"),
+            listOf("10.2 W", "a", "b"),
             BlePowerLogic.panelLines(reading, "a\nb\nc", now),
         )
         assertEquals(listOf("— W"), BlePowerLogic.panelLines(null, "", now))
+    }
+
+    @Test fun freshnessAndCurrentLabel() {
+        val now = 200_000L
+        val fresh = BlePowerReading(9.8, -35, true, false, now - 2_000)
+        val staleFlagged = fresh.copy(updatedAtElapsedMs = now - 2_000, stale = true)
+        val old = fresh.copy(updatedAtElapsedMs = now - 61_000)
+        assertTrue(BlePowerLogic.isFresh(fresh, now))
+        assertFalse(BlePowerLogic.isFresh(staleFlagged, now))
+        assertFalse(BlePowerLogic.isFresh(old, now))
+        assertFalse(BlePowerLogic.isFresh(null, now))
+        assertEquals("9.8 W", BlePowerLogic.currentWattsLabel(old))
+        assertEquals("— W", BlePowerLogic.currentWattsLabel(null))
     }
 }

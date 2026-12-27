@@ -82,10 +82,6 @@
     <string name="suspended_footer">同じアカウントでログインしてください。復帰後、自動で再接続します</string>
 
     <string name="standby_chat_load_error">会話先の読込エラー</string>
-    <string name="standby_action_repair">再ペアリングを開始</string>
-    <string name="standby_action_reconnect">再接続</string>
-    <string name="standby_action_unmute_top">本体上部のボタンでマイクをON</string>
-    <string name="standby_action_tap_to_talk">タップして話す</string>
     <string name="standby_mic_off">マイクOFF</string>
     <string name="dashboard_power_title">effie電源</string>
     <string name="dashboard_schedule_title">今後の予定</string>

@@ -2,6 +2,7 @@ package jp.nuits.echomuse.service
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -61,5 +62,68 @@ class DashboardTest {
         assertTrue(DashboardUpdate().isEmpty)
         assertFalse(DashboardUpdate(updatedAt = "12:05 更新").isEmpty)
         assertFalse(DashboardUpdate(effieAlert = false).isEmpty)
+        assertFalse(DashboardUpdate(usagePercent = 36.0).isEmpty)
+    }
+
+    @Test fun usagePercentMergesClampsAndPersistsInState() {
+        val fed = DashboardState().merged(DashboardUpdate(usagePercent = 36.4))
+        assertEquals(36, fed.usagePercent)
+        // Partial updates without usage keep the previous value.
+        val kept = fed.merged(DashboardUpdate(effieText = "effie 正常"))
+        assertEquals(36, kept.usagePercent)
+        assertEquals(100, DashboardState().merged(DashboardUpdate(usagePercent = 140.0)).usagePercent)
+        assertEquals(0, DashboardState().merged(DashboardUpdate(usagePercent = -5.0)).usagePercent)
+        assertNull(DashboardState().usagePercent)
+    }
+
+    @Test fun hostColumnSplitAlignsStatus() {
+        assertEquals(
+            DashboardColumnLine("effie", "正常"),
+            DashboardColumns.host("effie 正常"),
+        )
+        assertEquals(
+            DashboardColumnLine("misery", "⚠ failed 1件・セキュリティ更新2件"),
+            DashboardColumns.host("misery ⚠ failed 1件・セキュリティ更新2件"),
+        )
+        assertEquals(DashboardColumnLine("effie", "—"), DashboardColumns.host("effie —"))
+    }
+
+    @Test fun scheduleColumnSplitAlignsItems() {
+        assertEquals(
+            DashboardColumnLine("1/4", "LTOテープ価格・在庫再確認"),
+            DashboardColumns.schedule("1/4 LTOテープ価格・在庫再確認"),
+        )
+        assertEquals(
+            DashboardColumnLine("12/28", "予定"),
+            DashboardColumns.schedule("12/28 予定"),
+        )
+        // Non-date lines fall back to body-only.
+        assertEquals(DashboardColumnLine("", "—"), DashboardColumns.schedule("—"))
+        assertEquals(DashboardColumnLine("", "メモだけ"), DashboardColumns.schedule("メモだけ"))
+    }
+
+    @Test fun epgColumnSplitAlignsTitles() {
+        assertEquals(
+            DashboardColumnLine("12/27 22:30", "M-1グランプリ2026 アナザーストーリー"),
+            DashboardColumns.epg("12/27 22:30 M-1グランプリ2026 アナザーストーリー"),
+        )
+        assertEquals(
+            DashboardColumnLine("", "予約なし"),
+            DashboardColumns.epg("予約なし"),
+        )
+    }
+
+    @Test fun usageRingThresholdsAndLabel() {
+        assertEquals(UsageLevel.NORMAL, UsageRingLogic.level(36))
+        assertEquals(UsageLevel.NORMAL, UsageRingLogic.level(80))
+        assertEquals(UsageLevel.WARNING, UsageRingLogic.level(81))
+        assertEquals(UsageLevel.WARNING, UsageRingLogic.level(94))
+        assertEquals(UsageLevel.CRITICAL, UsageRingLogic.level(95))
+        assertEquals(UsageLevel.CRITICAL, UsageRingLogic.level(100))
+        assertEquals("36%", UsageRingLogic.label(36))
+        assertEquals("", UsageRingLogic.label(null))
+        assertEquals(36, UsageRingLogic.clampPercent(36.4))
+        assertEquals(37, UsageRingLogic.clampPercent(36.5))
+        assertEquals(0, UsageRingLogic.clampPercent(Double.NaN))
     }
 }

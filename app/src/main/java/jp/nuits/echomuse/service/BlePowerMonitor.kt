@@ -23,6 +23,9 @@ import java.util.concurrent.ConcurrentHashMap
  * Scan mode is LOW_POWER: the plug advertises many times per second (278 in
  * 20 s measured on device), so even a duty-cycled scan window catches several
  * advertisements, while keeping radio/CPU cost and wake-word impact minimal.
+ * When advertisements stop, the last reading is kept and flagged stale so
+ * the panel can show it in grey with its reception time.
+ *
  * Scanning runs always (standby, call, pairing): BLE scan uses neither the
  * microphone nor the pairing GATT server, and stopping/starting around calls
  * would risk Android's scan-start throttling (5 starts per 30 s).
@@ -42,13 +45,17 @@ data class BlePowerReading(
     val isOn: Boolean,
     val overload: Boolean,
     val updatedAtElapsedMs: Long,
+    /** Wall-clock reception time for the HH:MM label; 0 when unknown. */
+    val updatedAtWallMs: Long = 0L,
+    /** True once no advertisement has been heard for [BlePowerLogic.STALE_MS]. */
+    val stale: Boolean = false,
 )
 
 internal object BlePowerLogic {
     /** A candidate counts as present if heard within this window. */
     const val CANDIDATE_FRESH_MS = 30_000L
 
-    /** Display falls back to feeder text only after this silence. */
+    /** Reading turns stale (grey last value) after this silence. */
     const val STALE_MS = 60_000L
 
     /** UI/state updates are throttled to at most this often. */
@@ -79,15 +86,20 @@ internal object BlePowerLogic {
         if (updatedAtElapsedMs <= 0L) null
         else ((nowMs - updatedAtElapsedMs).coerceAtLeast(0L)) / 1000L
 
+    fun isFresh(reading: BlePowerReading?, nowMs: Long): Boolean =
+        reading != null && !reading.stale && !isStale(reading.updatedAtElapsedMs, nowMs)
+
+    /**
+     * Current-W label: the last received value stays visible when stale
+     * (rendered grey by the UI); "— W" only before the first reception.
+     */
+    fun currentWattsLabel(reading: BlePowerReading?): String =
+        reading?.let { "%.1f W".format(it.powerWatts) } ?: "— W"
+
     /** Power panel lines: current W first, then feeder (hourly Wh) lines. */
     fun panelLines(reading: BlePowerReading?, feederText: String, nowMs: Long): List<String> {
-        val current = if (reading != null && !isStale(reading.updatedAtElapsedMs, nowMs)) {
-            "%.1f W".format(reading.powerWatts)
-        } else {
-            "— W"
-        }
         val feeder = feederText.lines().map { it.trim() }.filter { it.isNotEmpty() }
-        return (listOf(current) + feeder).take(3)
+        return (listOf(currentWattsLabel(reading)) + feeder).take(3)
     }
 }
 
@@ -146,6 +158,8 @@ internal class BlePowerMonitor(
             isOn = selected.isOn,
             overload = selected.overload,
             updatedAtElapsedMs = selected.seenAtElapsedMs,
+            updatedAtWallMs = System.currentTimeMillis() - (nowMs - selected.seenAtElapsedMs),
+            stale = false,
         )
         lastReading = reading
         onReading(reading)
@@ -154,18 +168,22 @@ internal class BlePowerMonitor(
     /**
      * Idempotent; call periodically (watchdog) so a late permission grant,
      * Bluetooth toggle, or scan failure recovers without a restart.
-     * Also emits the stale transition so the panel drops back to "— W".
+     * Also emits the stale transition once: the last value stays on the
+     * panel, rendered grey, instead of dropping back to "— W".
      */
     fun ensureScanning() {
         val now = SystemClock.elapsedRealtime()
         val reading = lastReading
-        if (reading != null && BlePowerLogic.isStale(reading.updatedAtElapsedMs, now)) {
-            lastReading = null
+        if (reading != null && !reading.stale &&
+            BlePowerLogic.isStale(reading.updatedAtElapsedMs, now)
+        ) {
+            val staleReading = reading.copy(stale = true)
+            lastReading = staleReading
             synchronized(samples) { samples.clear() }
             candidates.entries.removeIf {
                 now - it.value.seenAtElapsedMs > BlePowerLogic.STALE_MS
             }
-            onReading(null)
+            onReading(staleReading)
         }
         if (scanning) return
         // Respect Android's scan-start throttling; retry on a later tick.
