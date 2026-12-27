@@ -25,6 +25,7 @@ internal class DeviceCommandHandler(
     private val applyDashboard: (JSONObject) -> JSONObject = {
         throw CommandFailure("unsupported", "dashboard unavailable")
     },
+    private val powerStatus: () -> JSONObject = { JSONObject() },
 ) {
     private fun GadgetStateStore.matchesPairing(owner: String) = loadPairing()?.pairingId == owner
 
@@ -84,6 +85,12 @@ internal class DeviceCommandHandler(
                     throw CommandFailure("unpaired", "unpaired")
                 }
                 if (name == "display.get_night_dim") nightDimStatus() else applyNightDim(params)
+            }
+            "display.get_power" -> {
+                if (ownerKey == null || store()?.matchesPairing(ownerKey) != true) {
+                    throw CommandFailure("unpaired", "unpaired")
+                }
+                powerStatus()
             }
             "display.get_dashboard", "display.set_dashboard" -> {
                 if (ownerKey == null || store()?.matchesPairing(ownerKey) != true) {

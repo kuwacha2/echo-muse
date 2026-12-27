@@ -142,6 +142,8 @@ data class EchoMuseUiState(
     val hangupSeconds: Int = 0,
     val pinnedNotice: String = "",
     val dashboard: DashboardState = DashboardState(),
+    /** Near-real-time Plug Mini power from BLE; null when stale/unavailable. */
+    val blePower: BlePowerReading? = null,
     val nightDimMode: NightDimMode = NightDimMode.AUTO,
     /** Effective dimming right now (mode + ambient light). */
     val nightDimActive: Boolean = false,
@@ -392,6 +394,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
 - Use `audio.set_volume` for media volume and `display.set_brightness` for system brightness. Both take an integer percent (0-100).
 - Night auto-dim follows the room light sensor. Read `display.get_night_dim` before relative requests (e.g. "a bit brighter at night"), then `display.set_night_dim` with mode (auto/night/day), night_brightness_percent (0-50, lower is darker), threshold_lux, or calibrate_threshold=true to treat the current room light as dark.
 - `ble.scan_test` is a verification-only BLE scan reporting SwitchBot advertisements heard nearby, including decoded Plug Mini power when present. It changes nothing.
+- The power panel's first line is near-real-time Plug Mini watts heard over BLE on the Echo itself; `display.get_power` reads it (ble_power_w, ble_rssi, ble_age_seconds) plus the hourly feeder text. Null watts means no fresh BLE reading.
 - Use `media.play`, `media.pause`, `media.next`, `media.previous`, and `media.now_playing` for the active Android media player. Use pause for stop requests. These commands cannot launch a player.
 - On permission_required, explain the requested access and ask the user to allow it and return to Echo Muse. On permission_pending, wait for the user. Do not repeat the command or claim success. The device retries once on return and displays the result locally."""
 
@@ -407,6 +410,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         }
         refreshStateFromDisk()
         ensureDashboard()
+        ensureBlePower()
         ensureNightDim()
         ensureBackgroundLoops()
     }
@@ -653,6 +657,55 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         val next = dashboardState
         _state.update { it.copy(dashboard = next) }
         return dashboardStatusJson()
+    }
+
+    // --- BLE plug power -------------------------------------------------
+    // Continuous LOW_POWER scan; see BlePowerMonitor for rationale. The
+    // watchdog recovers from late permission grants / Bluetooth toggles and
+    // drives the stale transition back to the feeder-only display.
+
+    private var blePowerMonitor: BlePowerMonitor? = null
+    private var blePowerWatchdogJob: Job? = null
+
+    private fun ensureBlePower() {
+        val ctx = appContext ?: return
+        synchronized(this) {
+            if (blePowerMonitor == null) {
+                blePowerMonitor = BlePowerMonitor(ctx) { reading ->
+                    _state.update { st ->
+                        if (st.blePower == reading) st else st.copy(blePower = reading)
+                    }
+                }
+            }
+        }
+        if (blePowerWatchdogJob?.isActive != true) {
+            blePowerWatchdogJob = scope.launch {
+                while (isActive) {
+                    blePowerMonitor?.ensureScanning()
+                    delay(5_000L)
+                }
+            }
+        }
+    }
+
+    internal fun powerStatusJson(): JSONObject {
+        val now = SystemClock.elapsedRealtime()
+        val reading = blePowerMonitor?.currentReading()
+        val fresh = reading != null &&
+            !BlePowerLogic.isStale(reading.updatedAtElapsedMs, now)
+        return JSONObject()
+            .put("ble_power_w", if (fresh) reading.powerWatts else JSONObject.NULL)
+            .put("ble_rssi", if (fresh) reading.rssi else JSONObject.NULL)
+            .put(
+                "ble_age_seconds",
+                reading?.let {
+                    BlePowerLogic.ageSeconds(it.updatedAtElapsedMs, now)
+                } ?: JSONObject.NULL,
+            )
+            .put("ble_is_on", if (fresh) reading.isOn else JSONObject.NULL)
+            .put("ble_overload", if (fresh) reading.overload else JSONObject.NULL)
+            .put("ble_scanning", blePowerMonitor?.isScanning() ?: false)
+            .put("feeder_power_text", dashboardState.powerText)
     }
 
     // --- Night auto-dim -------------------------------------------------
@@ -2221,6 +2274,10 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                 ),
             ) { params -> invokeGuarded("ble.scan_test", params) },
             Command(
+                name = "display.get_power",
+                description = "Read near-real-time SwitchBot Plug Mini power heard over BLE by Echo Show 5 (ble_power_w, ble_rssi, ble_age_seconds, ble_is_on, ble_overload, ble_scanning) plus feeder_power_text, the hourly Wh line shown under it. Null ble_power_w means no fresh BLE reading.",
+            ) { params -> invokeGuarded("display.get_power", params) },
+            Command(
                 name = "audio.set_volume",
                 description = "Set media volume to the nearest supported step. Zero mutes playback.",
                 required = percentParam,
@@ -2281,6 +2338,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         applyNightDim = ::applyNightDimCommand,
         dashboardStatus = ::dashboardStatusJson,
         applyDashboard = ::applyDashboardCommand,
+        powerStatus = ::powerStatusJson,
     )
 
     internal fun executeDeviceCommand(

@@ -65,6 +65,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import jp.nuits.echomuse.service.BlePowerLogic
 import jp.nuits.echomuse.service.CallPhase
 import jp.nuits.echomuse.service.CommandPermissions
 import jp.nuits.echomuse.service.EchoMuseRuntime
@@ -1262,7 +1263,18 @@ class MainActivity : Activity() {
             val lines = text.ifEmpty { noData }.split("\n")
             views.forEachIndexed { i, v -> v.text = lines.getOrElse(i) { "" } }
         }
-        fillPanel(powerBodyViews, dash.powerText)
+        // Power panel: line 1 is near-real-time BLE watts (bigger, bold),
+        // feeder hourly-Wh text follows; stale BLE shows "— W".
+        val powerLines = BlePowerLogic.panelLines(
+            st.blePower, dash.powerText, SystemClock.elapsedRealtime(),
+        )
+        powerBodyViews.forEachIndexed { i, v ->
+            v.text = powerLines.getOrElse(i) { "" }
+            if (i == 0) {
+                v.setTextSize(TypedValue.COMPLEX_UNIT_PX, 30f)
+                v.typeface = Typeface.DEFAULT_BOLD
+            }
+        }
         fillPanel(scheduleBodyViews, dash.scheduleText)
         fillPanel(epgBodyViews, dash.epgText)
         val hasAvatar = st.errorSeverity == ErrorSeverity.NONE && st.avatarAssets.hasAnyMedia

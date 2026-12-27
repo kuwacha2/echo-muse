@@ -67,6 +67,7 @@ class DeviceControlsTest {
                 "display.get_night_dim",
                 "display.set_night_dim",
                 "ble.scan_test",
+                "display.get_power",
                 "media.play",
                 "media.pause",
                 "media.next",
