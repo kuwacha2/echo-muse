@@ -391,6 +391,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
 - Supports `sound.play` to play an MP3 file stored on this VM (up to 512 KiB and 30 seconds).
 - Use `audio.set_volume` for media volume and `display.set_brightness` for system brightness. Both take an integer percent (0-100).
 - Night auto-dim follows the room light sensor. Read `display.get_night_dim` before relative requests (e.g. "a bit brighter at night"), then `display.set_night_dim` with mode (auto/night/day), night_brightness_percent (0-50, lower is darker), threshold_lux, or calibrate_threshold=true to treat the current room light as dark.
+- `ble.scan_test` is a verification-only BLE scan reporting SwitchBot advertisements heard nearby, including decoded Plug Mini power when present. It changes nothing.
 - Use `media.play`, `media.pause`, `media.next`, `media.previous`, and `media.now_playing` for the active Android media player. Use pause for stop requests. These commands cannot launch a player.
 - On permission_required, explain the requested access and ask the user to allow it and return to Echo Muse. On permission_pending, wait for the user. Do not repeat the command or claim success. The device retries once on return and displays the result locally."""
 
@@ -2213,6 +2214,13 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                 ),
             ) { params -> invokeGuarded("display.set_dashboard", params) },
             Command(
+                name = "ble.scan_test",
+                description = "Verification only: scan BLE advertisements for about 15 seconds and report SwitchBot devices heard by Echo Show 5 (MAC, RSSI, raw service/manufacturer hex), decoding Plug Mini power in watts when present. Does not change any settings.",
+                optional = mapOf(
+                    "scan_seconds" to Parameter(JsonType.INTEGER, "Scan duration in seconds, 5 to 30. Default 15."),
+                ),
+            ) { params -> invokeGuarded("ble.scan_test", params) },
+            Command(
                 name = "audio.set_volume",
                 description = "Set media volume to the nearest supported step. Zero mutes playback.",
                 required = percentParam,
@@ -2246,7 +2254,14 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             throw CommandPermissions.pendingError()
         }
         return try {
-            executeDeviceCommand(name, params, ownerKey)
+            if (name == "ble.scan_test") {
+                val ctx = appContext ?: throw CommandFailure("unavailable", "device unavailable")
+                val seconds = ((params.opt("scan_seconds") as? Number)?.toInt() ?: 15)
+                    .coerceIn(5, 30)
+                BleScanTest.run(ctx, seconds)
+            } else {
+                executeDeviceCommand(name, params, ownerKey)
+            }
         } catch (e: CommandFailure) {
             if (e.code != CommandPermissions.REQUIRED) throw e
             val requested = withContext(Dispatchers.Main.immediate) {
