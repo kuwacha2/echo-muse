@@ -72,4 +72,31 @@ class BlePowerLogicTest {
         assertEquals("9.8 W", BlePowerLogic.currentWattsLabel(old))
         assertEquals("— W", BlePowerLogic.currentWattsLabel(null))
     }
+
+    @Test fun restartScanAfterLongSilence() {
+        val start = 1_000_000L
+        val silence = BlePowerLogic.RESTART_SILENCE_MS
+        // Fresh reception: keep scanning.
+        assertFalse(BlePowerLogic.shouldRestartScan(true, start, start, start + 60_000))
+        // Silence beyond the threshold: restart.
+        assertTrue(
+            BlePowerLogic.shouldRestartScan(true, start, start, start + silence + 1),
+        )
+        // Never heard anything: reference is the scan start.
+        assertFalse(BlePowerLogic.shouldRestartScan(true, 0L, start, start + 60_000))
+        assertTrue(
+            BlePowerLogic.shouldRestartScan(true, 0L, start, start + silence + 1),
+        )
+        // Not scanning: the normal start path handles it, no restart.
+        assertFalse(
+            BlePowerLogic.shouldRestartScan(false, start, start, start + silence + 1),
+        )
+        // A restart just happened (scanStarted newer than last reception):
+        // give the new scan its full silence window.
+        assertFalse(
+            BlePowerLogic.shouldRestartScan(
+                true, start, start + silence + 1, start + silence + 60_000,
+            ),
+        )
+    }
 }
