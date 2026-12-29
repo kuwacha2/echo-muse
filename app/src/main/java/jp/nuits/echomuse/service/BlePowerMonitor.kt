@@ -3,6 +3,7 @@ package jp.nuits.echomuse.service
 import android.Manifest
 import android.bluetooth.BluetoothManager
 import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.content.Context
@@ -258,11 +259,27 @@ internal class BlePowerMonitor(
             .setScanMode(ScanSettings.SCAN_MODE_LOW_POWER)
             .setReportDelay(0)
             .build()
+        // A filter is required for long-running scans: Android stops
+        // delivering results for filter-less scans (documented for
+        // screen-off; observed here on 2026-12-27 with the screen on,
+        // reception froze ~35 h with no error). Filtering on the
+        // SwitchBot company id (empty data = prefix match on any
+        // payload) keeps the scan registered and also cuts callback
+        // traffic from unrelated advertisers. The 5-minute silence
+        // watchdog stays as a second line of defence.
+        val filters = listOf(
+            ScanFilter.Builder()
+                .setManufacturerData(
+                    SwitchBotAdvertisement.COMPANY_ID,
+                    byteArrayOf(),
+                )
+                .build(),
+        )
         try {
             lastStartElapsedMs = now
-            scanner.startScan(null, settings, callback)
+            scanner.startScan(filters, settings, callback)
             scanning = true
-            Log.i(TAG, "BLE power scan started (LOW_POWER)")
+            Log.i(TAG, "BLE power scan started (LOW_POWER, filtered)")
         } catch (e: SecurityException) {
             Log.w(TAG, "BLE power scan denied: ${e.message}")
         } catch (e: IllegalStateException) {
