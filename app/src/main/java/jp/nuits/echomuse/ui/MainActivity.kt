@@ -737,10 +737,16 @@ class MainActivity : Activity() {
         }
         leftHalf.place(clockTextView, 16, 14, 326, 150)
         // Avatar diameter is 80% of the 150px clock height; bottoms align at y=164.
+        // Group portrait, usage ring, and percent label so they float together on swap.
+        val avatarGroup = FrameLayout(context).apply {
+            clipChildren = false
+            pivotX = 70f
+            pivotY = 70f
+        }
         val portrait = FrameLayout(context).apply {
             background = roundedBg(0x17FFFFFF, 60f)
         }
-        leftHalf.place(portrait, 340, 44, 120, 120)
+        avatarGroup.place(portrait, 10, 10, 120, 120)
         val rim = View(context).apply { background = roundedBg(0x75FFFFFF, 56f) }
         portrait.place(rim, 4, 4, 112, 112)
         standbyPrimaryCard = object : FrameLayout(context) {
@@ -769,14 +775,14 @@ class MainActivity : Activity() {
         // keeps its size/position; bottom stays aligned with the clock).
         // Non-clickable overlay: taps fall through to the avatar card.
         usageRingView = UsageRingView(context).apply { isClickable = false }
-        leftHalf.place(usageRingView, 330, 34, 140, 140)
+        avatarGroup.place(usageRingView, 0, 0, 140, 140)
         usagePercentView = label("", 18, true).apply {
             gravity = Gravity.CENTER
             maxLines = 1
             isClickable = false
         }
         // Directly below the avatar, in the gap above the host panel.
-        leftHalf.place(usagePercentView, 340, 166, 120, 24)
+        avatarGroup.place(usagePercentView, 10, 132, 120, 24)
         dateTextView = label("", 26).apply {
             gravity = Gravity.START or Gravity.CENTER_VERTICAL
             maxLines = 1
@@ -850,11 +856,15 @@ class MainActivity : Activity() {
         // Right half (480px): three stacked translucent panels.
         val rightHalf = FrameLayout(context).apply { clipChildren = false }
         panel.place(rightHalf, 480, 0, 480, 480)
+        val dodgeBoxes = mutableListOf(
+            DodgeBox(hostPanel, 24f, 212f, 432f, 168f, inRightHalf = false),
+        )
         fun panelBox(titleRes: Int, y: Int, h: Int): FrameLayout {
             val box = FrameLayout(context).apply {
                 background = roundedBg(0x2E0A1536, 18f, 0x2BFFFFFF, 1)
             }
             rightHalf.place(box, 24, y, 432, h)
+            dodgeBoxes += DodgeBox(box, 24f, y.toFloat(), 432f, h.toFloat(), inRightHalf = true)
             val title = label(getString(titleRes), 19, true).apply {
                 setTextColor(mint)
                 gravity = Gravity.START or Gravity.CENTER_VERTICAL
@@ -921,8 +931,10 @@ class MainActivity : Activity() {
         powerFeederViews = listOf(feederWh, feederTime)
         scheduleRows = dashboardPanel(R.string.dashboard_schedule_title, 160, 156, 3, 64)
         epgRows = dashboardPanel(R.string.dashboard_epg_title, 328, 136, 2, 128)
+        // Placed after both halves so the floating avatar stays above panels during swap.
+        panel.place(avatarGroup, 330, 34, 140, 156)
 
-        walk = StandbyMotion(panel, lake, shade, leftHalf, rightHalf)
+        walk = StandbyMotion(panel, lake, shade, leftHalf, rightHalf, avatarGroup, dodgeBoxes)
     }
 
     private fun buildCallLayout() = FrameLayout(this).apply {
@@ -1451,6 +1463,7 @@ class MainActivity : Activity() {
             }
             showClip(standbyAvatarVideo, st.avatarAssets.idleClip, st.avatarAssets)
             standbyPrimaryCard.setOnClickListener {
+                walk.finish()
                 EchoMuseRuntime.startVoiceCall()
             }
             standbyPrimaryCard.setOnLongClickListener(null)
@@ -1461,6 +1474,7 @@ class MainActivity : Activity() {
             standbyPrimaryTitle.text = st.errorMessage.ifEmpty { st.museName } +
                 if (st.errorSeverity == ErrorSeverity.NETWORK_WARNING) getString(R.string.standby_long_press_wifi) else ""
             standbyPrimaryCard.setOnClickListener {
+                walk.finish()
                 when (st.errorSeverity) {
                     ErrorSeverity.AUTH_REQUIRED -> EchoMuseRuntime.openSetupStep(2)
                     ErrorSeverity.NETWORK_WARNING -> EchoMuseRuntime.reconnectNow()
